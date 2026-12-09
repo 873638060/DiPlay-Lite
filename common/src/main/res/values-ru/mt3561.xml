@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">Подробная диагностика</string>
+    <string name="settings_mt3561_detailed_logs_description">Если выключено, сохраняются ошибки и сокращается обычная статистика. Включите для поиска проблем; действует сразу.</string>
+    <string name="settings_mt3561_permissions">Для навигации и музыки нужны разрешения беспроводного подключения. Эта версия не использует микрофон.</string>
+</resources>

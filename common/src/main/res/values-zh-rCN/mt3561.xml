@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">详细诊断日志</string>
+    <string name="settings_mt3561_detailed_logs_description">关闭时保留异常，减少正常音视频统计；排查问题时开启，立即生效。</string>
+    <string name="settings_mt3561_permissions">导航与音乐需要无线连接权限；此版本不使用麦克风。</string>
+</resources>

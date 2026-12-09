@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">詳細診斷記錄</string>
+    <string name="settings_mt3561_detailed_logs_description">關閉時保留異常，減少正常音訊與視訊統計；排查問題時開啟，立即生效。</string>
+    <string name="settings_mt3561_permissions">導航與音樂需要無線連線權限；此版本不使用麥克風。</string>
+</resources>

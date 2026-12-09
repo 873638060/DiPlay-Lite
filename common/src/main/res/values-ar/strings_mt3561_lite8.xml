@@ -1,0 +1,24 @@
+<resources>
+    <string name="settings_resolution_native">أصلي · %1$s</string>
+    <string name="settings_resolution_quality">الجودة · %1$s</string>
+    <string name="settings_resolution_balanced">متوازن · %1$s</string>
+    <string name="settings_resolution_performance">الأداء · %1$s</string>
+    <string name="settings_scale_mode">وضع التحجيم</string>
+    <string name="settings_scale_mode_description">يغيّر حجم الصورة بعد فك ترميزها في وحدة السيارة. يطبّق عند إعادة الاتصال.</string>
+    <string name="settings_scale_off">إيقاف</string>
+    <string name="settings_scale_fsr">FSR</string>
+    <string name="settings_scale_cas">CAS</string>
+    <string name="settings_scale_sgsr">SGSR</string>
+    <string name="settings_scale_bilinear">ثنائي الخطية</string>
+    <string name="settings_nav_prompt_focus">تركيز صوت إرشادات الملاحة</string>
+    <string name="settings_nav_prompt_focus_description">يخفض صوت التطبيقات الأخرى مؤقتًا أثناء الإرشادات. يطبّق عند إعادة الاتصال.</string>
+    <string name="settings_scale_fallback">التحجيم المحسّن غير متاح. يجري استخدام تحجيم النظام.</string>
+    <string name="settings_theme_appearance">مظهر الإعدادات</string>
+    <string name="settings_theme_system">حسب النظام</string>
+    <string name="settings_theme_light">فاتح</string>
+    <string name="settings_theme_dark">داكن</string>
+    <string name="settings_video_readout">إظهار الدقة ومعدل الإطارات</string>
+    <string name="settings_video_readout_description">يعرض الدقة ومعدلي إطارات المصدر والإخراج ومتوسط زمن المعالجة داخل التطبيق أثناء استخدام CarPlay.</string>
+    <string name="video_readout_rates">المصدر / الإخراج  %1$s / %2$s FPS</string>
+    <string name="video_readout_delays">زمن فك الترميز / العرض  %1$s / %2$s ms</string>
+</resources>

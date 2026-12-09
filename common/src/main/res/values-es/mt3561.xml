@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">Diagnóstico detallado</string>
+    <string name="settings_mt3561_detailed_logs_description">Desactivado: conserva errores y reduce las estadísticas normales. Actívalo para investigar problemas; se aplica al instante.</string>
+    <string name="settings_mt3561_permissions">La navegación y la música necesitan permisos de conexión inalámbrica. Esta edición no usa el micrófono.</string>
+</resources>

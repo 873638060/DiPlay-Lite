@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">Detailed diagnostics</string>
+    <string name="settings_mt3561_detailed_logs_description">Off: keep errors and sample routine audio/video statistics. Enable when troubleshooting; takes effect immediately.</string>
+    <string name="settings_mt3561_permissions">Navigation and music use wireless connection permissions. This edition does not use the microphone.</string>
+</resources>

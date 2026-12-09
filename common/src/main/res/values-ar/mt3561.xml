@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">تشخيص مفصل</string>
+    <string name="settings_mt3561_detailed_logs_description">عند الإيقاف تُحفظ الأخطاء وتُقلل الإحصاءات العادية. فعّله لتشخيص المشاكل؛ يسري فورًا.</string>
+    <string name="settings_mt3561_permissions">تحتاج الملاحة والموسيقى إلى أذونات الاتصال اللاسلكي. لا يستخدم هذا الإصدار الميكروفون.</string>
+</resources>

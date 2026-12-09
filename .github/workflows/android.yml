@@ -1,0 +1,54 @@
+name: Android CI
+
+# Runs the unit tests, lint and debug builds from docs/BUILD.md.
+# Source-only: no signing secrets and no runtime authentication assets are
+# provisioned here (see docs/BUILD.md and SECURITY.md).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Check public source tree
+        run: python3 scripts/check_public_tree.py
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up the Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          # sdkmanager is not on PATH in a plain bash step; resolve it from
+          # the SDK the runner image ships (setup-android@v3 is avoided:
+          # it still requests the removed "tools" package).
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)"
+          fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          # Exact toolchain for the API 23 build from docs/BUILD.md.
+          "$SDKMANAGER" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" "ndk;25.2.9519653"
+
+      - name: Run unit tests, lint and debug builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-configuration-cache :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest \
+            :mobile:lintDebug :home:lintDebug :maphost:lintDebug \
+            :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug

@@ -1,0 +1,79 @@
+plugins {
+    id 'com.android.library'
+}
+android {
+    namespace = 'com.shilapi.xcertplay.shared'
+    compileSdk = 37
+    buildFeatures { buildConfig true }
+
+    defaultConfig {
+        minSdk = 23
+        buildConfigField 'boolean', 'MT3561_AUDIO_RECOVERY', providers.gradleProperty('mt3561Baseline').map { it != 'true' }.getOrElse(true).toString()
+        buildConfigField 'boolean', 'MT3561_VIDEO_COMPARE', providers.gradleProperty('mt3561VideoDiagnostics').map { it == 'true' }.getOrElse(false).toString()
+        targetSdk = 37
+        multiDexEnabled true
+
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+
+        externalNativeBuild {
+            ndkBuild {
+                arguments 'APP_PLATFORM=android-23'
+                if (org.gradle.internal.os.OperatingSystem.current().isWindows()) {
+                    arguments 'HOST_OS=windows'
+                }
+            }
+        }
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    // Keep the verified upstream compiler; this build targets Android 6 / API 23.
+    ndkVersion = '25.2.9519653'
+    def localNdk = providers.environmentVariable('DIPLAY_NDK_PATH').orNull
+    if (localNdk) ndkPath = file(localNdk).absolutePath
+    externalNativeBuild {
+        ndkBuild {
+            path = file('src/main/jni/Android.mk')
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+        coreLibraryDesugaringEnabled true
+    }
+    lint {
+        disable 'UnsafeIntentLaunch'
+    }
+}
+dependencies {
+    coreLibraryDesugaring libs.desugar.jdk.libs
+    implementation 'androidx.annotation:annotation:1.7.1'
+    implementation libs.bouncycastle
+    api 'org.conscrypt:conscrypt-android:2.5.2'
+    testImplementation 'org.conscrypt:conscrypt-openjdk-uber:2.5.2'
+    implementation libs.jmdns
+    testImplementation libs.junit
+    testImplementation 'org.robolectric:robolectric:4.17'
+}
+
+// Resolve the pinned software Opus sources before Android Gradle Plugin configures ndk-build.
+// This also covers local Android Studio builds, not only CI.
+def prepareOpusSources = tasks.register('prepareOpusSources', Exec) {
+    workingDir rootProject.projectDir
+    commandLine (System.getProperty('os.name').toLowerCase().contains('windows') ? [providers.environmentVariable('DIPLAY_PYTHON').getOrElse('python'), 'scripts/prepare-libopus.py'] : ['python3', 'scripts/prepare-libopus.py'])
+}
+def prepareLwipSources = tasks.register('prepareLwipSources', Exec) {
+    workingDir rootProject.projectDir
+    commandLine (System.getProperty('os.name').toLowerCase().contains('windows') ? [providers.environmentVariable('DIPLAY_PYTHON').getOrElse('python'), 'scripts/prepare-lwip.py'] : ['python3', 'scripts/prepare-lwip.py'])
+}
+tasks.configureEach { task ->
+    // AGP 9 runs configureNdkBuild* before externalNativeBuild*; on a clean
+    // checkout (CI) the configure step reaches Android.mk before the pinned
+    // sources exist unless it also waits for the prepare tasks.
+    if (task.name.startsWith('generateJsonModel') || task.name.startsWith('externalNativeBuild') ||
+        task.name.startsWith('configureNdkBuild')) {
+        task.dependsOn(prepareOpusSources)
+        task.dependsOn(prepareLwipSources)
+    }
+}

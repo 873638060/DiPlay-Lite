@@ -1,0 +1,24 @@
+<resources>
+    <string name="settings_resolution_native">Исходное · %1$s</string>
+    <string name="settings_resolution_quality">Качество · %1$s</string>
+    <string name="settings_resolution_balanced">Баланс · %1$s</string>
+    <string name="settings_resolution_performance">Производительность · %1$s</string>
+    <string name="settings_scale_mode">Режим масштабирования</string>
+    <string name="settings_scale_mode_description">Масштабирует декодированное изображение на головном устройстве. Применяется после переподключения.</string>
+    <string name="settings_scale_off">Выкл.</string>
+    <string name="settings_scale_fsr">FSR</string>
+    <string name="settings_scale_cas">CAS</string>
+    <string name="settings_scale_sgsr">SGSR</string>
+    <string name="settings_scale_bilinear">Билинейный</string>
+    <string name="settings_nav_prompt_focus">Аудиофокус для навигации</string>
+    <string name="settings_nav_prompt_focus_description">Временно приглушает другие приложения во время подсказок навигации. Применяется после переподключения.</string>
+    <string name="settings_scale_fallback">Улучшенное масштабирование недоступно. Используется системное масштабирование.</string>
+    <string name="settings_theme_appearance">Оформление настроек</string>
+    <string name="settings_theme_system">Как в системе</string>
+    <string name="settings_theme_light">Светлое</string>
+    <string name="settings_theme_dark">Тёмное</string>
+    <string name="settings_video_readout">Показать разрешение и FPS</string>
+    <string name="settings_video_readout_description">Показывает разрешение, частоту кадров на входе и выходе и средние задержки обработки в CarPlay.</string>
+    <string name="video_readout_rates">Вход / Выход  %1$s / %2$s кадр/с</string>
+    <string name="video_readout_delays">Задержка декодирования / отрисовки  %1$s / %2$s мс</string>
+</resources>

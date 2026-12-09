@@ -1,0 +1,24 @@
+<resources>
+    <string name="settings_resolution_native">Nativa · %1$s</string>
+    <string name="settings_resolution_quality">Calidad · %1$s</string>
+    <string name="settings_resolution_balanced">Equilibrado · %1$s</string>
+    <string name="settings_resolution_performance">Rendimiento · %1$s</string>
+    <string name="settings_scale_mode">Modo de escalado</string>
+    <string name="settings_scale_mode_description">Escala la imagen decodificada en la unidad. Los cambios se aplican al reconectar.</string>
+    <string name="settings_scale_off">Desactivado</string>
+    <string name="settings_scale_fsr">FSR</string>
+    <string name="settings_scale_cas">CAS</string>
+    <string name="settings_scale_sgsr">SGSR</string>
+    <string name="settings_scale_bilinear">Bilineal</string>
+    <string name="settings_nav_prompt_focus">Foco de audio para avisos de navegación</string>
+    <string name="settings_nav_prompt_focus_description">Reduce temporalmente el volumen de otras apps durante los avisos. Se aplica al reconectar.</string>
+    <string name="settings_scale_fallback">Escalado mejorado no disponible. Se usa el escalado del sistema.</string>
+    <string name="settings_theme_appearance">Apariencia de los ajustes</string>
+    <string name="settings_theme_system">Seguir al sistema</string>
+    <string name="settings_theme_light">Claro</string>
+    <string name="settings_theme_dark">Oscuro</string>
+    <string name="settings_video_readout">Mostrar resolución y FPS</string>
+    <string name="settings_video_readout_description">Muestra la resolución, los FPS de origen y salida, y los retardos medios de procesamiento en CarPlay.</string>
+    <string name="video_readout_rates">Origen / Salida  %1$s / %2$s FPS</string>
+    <string name="video_readout_delays">Retardo de decodificación / renderizado  %1$s / %2$s ms</string>
+</resources>

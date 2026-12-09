@@ -1,0 +1,25 @@
+<resources>
+    <string name="settings_resolution_native">Native · %1$s</string>
+    <string name="settings_resolution_quality">Quality · %1$s</string>
+    <string name="settings_resolution_balanced">Balanced · %1$s</string>
+    <string name="settings_resolution_performance">Performance · %1$s</string>
+    <string name="settings_scale_mode">Scaling mode</string>
+    <string name="settings_scale_mode_description">Scales the decoded image on the head unit. Changes apply after reconnecting.</string>
+    <string name="settings_scale_off">Off</string>
+    <string name="settings_scale_fsr">FSR</string>
+    <string name="settings_scale_cas">CAS</string>
+    <string name="settings_scale_sgsr">SGSR</string>
+    <string name="settings_scale_bilinear">Bilinear</string>
+    <string name="settings_nav_prompt_focus">Navigation prompt audio focus</string>
+    <string name="settings_nav_prompt_focus_description">Briefly lowers other apps during navigation prompts. Changes apply after reconnecting.</string>
+    <string name="settings_scale_fallback">Enhanced scaling unavailable. Using system scaling.</string>
+    <string name="settings_theme_appearance">Settings appearance</string>
+    <string name="settings_theme_system">Follow system</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_video_readout">Show resolution and FPS</string>
+    <string name="settings_video_readout_description">Shows resolution, source and output FPS, and average app processing delays during CarPlay.</string>
+    <string name="video_readout_rates">Source / Output  %1$s / %2$s FPS</string>
+    <string name="video_readout_delays">Decode / Render delay  %1$s / %2$s ms</string>
+    <string name="video_readout_value" translatable="false">%1$d×%2$d\n%3$s\n%4$s</string>
+</resources>

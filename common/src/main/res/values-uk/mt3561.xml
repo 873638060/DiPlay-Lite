@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_mt3561_detailed_logs">Докладна діагностика</string>
+    <string name="settings_mt3561_detailed_logs_description">Якщо вимкнено, зберігаються помилки та скорочується звичайна статистика. Увімкніть для пошуку проблем; діє одразу.</string>
+    <string name="settings_mt3561_permissions">Для навігації та музики потрібні дозволи бездротового підключення. Ця версія не використовує мікрофон.</string>
+</resources>

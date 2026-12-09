@@ -1,0 +1,12 @@
+DiPlay-Lite MT3561 build
+Base: Legacy 0.3.16, source 926e2c18cfb4ba21f3ae93c3e338db0b03ffd7cf
+Custom: 0.3.19
+Minimum Android: 6.0 / API23
+Package: com.shihab.diplay.mt3561test
+Media recovery: API23 empty PCM + compressed queue for 100ms; hardware underruns on API24+.
+Audio default: start 500ms / capacity 700ms (device minimum may increase capacity).
+Profile: navigation + music; vendor outputs, cluster surfaces and voice input disabled.
+Standalone video player and Media3 dependencies removed.
+Routine logs sampled; errors, receive sequence gaps and refill events retained.
+Video transport: H.264 by default; optional experimental H.265 on the next connection.
+Video frame generation: optional 2x midpoint interpolation at the selected source frame rate.

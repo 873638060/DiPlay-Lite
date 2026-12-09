@@ -1,0 +1,24 @@
+<resources>
+    <string name="settings_resolution_native">原生 · %1$s</string>
+    <string name="settings_resolution_quality">质量 · %1$s</string>
+    <string name="settings_resolution_balanced">平衡 · %1$s</string>
+    <string name="settings_resolution_performance">性能 · %1$s</string>
+    <string name="settings_scale_mode">缩放模式</string>
+    <string name="settings_scale_mode_description">在车机上缩放解码后的画面，重新连接后生效。</string>
+    <string name="settings_scale_off">关闭</string>
+    <string name="settings_scale_fsr">FSR</string>
+    <string name="settings_scale_cas">CAS</string>
+    <string name="settings_scale_sgsr">SGSR</string>
+    <string name="settings_scale_bilinear">双线性</string>
+    <string name="settings_nav_prompt_focus">导航播报音频焦点</string>
+    <string name="settings_nav_prompt_focus_description">导航播报期间临时压低其他应用，重新连接后生效。</string>
+    <string name="settings_scale_fallback">增强缩放不可用，已使用系统缩放。</string>
+    <string name="settings_theme_appearance">设置界面主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_video_readout">显示分辨率和帧率</string>
+    <string name="settings_video_readout_description">在 CarPlay 画面上显示分辨率、原始与输出帧率，以及应用内平均解码与渲染延迟。</string>
+    <string name="video_readout_rates">原始 / 输出  %1$s / %2$s FPS</string>
+    <string name="video_readout_delays">解码 / 渲染延迟  %1$s / %2$s ms</string>
+</resources>
