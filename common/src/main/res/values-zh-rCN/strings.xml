@@ -797,4 +797,9 @@
     <string name="settings_frame_generation">2× 帧生成（实验性）</string>
     <string name="settings_frame_generation_description">按当前帧率档位插帧。原始 60 FPS 时，目标输出 120 FPS。下次连接 CarPlay 时生效。</string>
     <string name="settings_frame_generation_fallback">帧生成不可用，已切换到视频直出。</string>
+    <string name="home_wifi_scan_advisory">Android 6 后台 Wi-Fi 扫描可能影响直连时的导航播报。停车后可切换到车载热点模式，比较播报是否更流畅。</string>
+    <string name="home_open_wifi_settings">打开系统 Wi-Fi 设置</string>
+    <string name="home_mt3561_preset_active">已启用 MT3561 低延迟预设</string>
+    <string name="home_mt3561_preset_apply">一键应用 MT3561 低延迟预设</string>
+    <string name="video_readout_nav_health">导航缺包 %1$d · 补齐 %2$d</string>
 </resources>

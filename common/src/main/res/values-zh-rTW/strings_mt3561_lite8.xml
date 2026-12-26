@@ -21,4 +21,15 @@
     <string name="settings_video_readout_description">在 CarPlay 畫面顯示解析度、原始與輸出影格率，以及應用程式內的平均解碼與算圖延遲。</string>
     <string name="video_readout_rates">原始 / 輸出  %1$s / %2$s FPS</string>
     <string name="video_readout_delays">解碼 / 算圖延遲  %1$s / %2$s ms</string>
+    <string name="settings_mt3561_direct_preset">套用 MT3561 低延遲預設</string>
+    <string name="settings_mt3561_direct_hint">下次連線使用 H.264、原生解析度、30 FPS 和 SurfaceView 直出，關閉縮放增強和補幀。FSR 與補幀同開可能降低幀率，過載時會自動降級。</string>
+    <string name="settings_mt3561_hevc_trial">MTK H.265 低延遲請求（實驗性）</string>
+    <string name="settings_mt3561_hevc_hint">需開啟 H.265 傳輸，重新連線後生效。晶片可能忽略請求，設定失敗或持續停頓時會回退。若畫面異常，請關閉並重連。</string>
+    <string name="settings_legacy_p2p_auto">此系統由車機自動選擇 Wi-Fi 直連頻道。</string>
+    <string name="settings_mt3561_hotspot_permission">允許修改系統設定</string>
+    <string name="settings_mt3561_hotspot_hint">下次連線時嘗試開啟已儲存的車載熱點，可能會中斷一般 Wi-Fi。需允許修改系統設定，也可保持關閉並手動開啟熱點。</string>
+    <string name="video_ll_request">低延遲請求 %1$s</string>
+    <string name="video_ll_standard">一般解碼</string>
+    <string name="video_ll_config">設定回退</string>
+    <string name="video_ll_runtime">執行回退</string>
 </resources>

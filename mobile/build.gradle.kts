@@ -36,11 +36,11 @@ android {
         testInstrumentationRunner = "com.shilapi.xcertplay.T3LegacyInstrumentation"
         val baseline = providers.gradleProperty("mt3561Baseline").orNull == "true"
         val videoDiagnostics = providers.gradleProperty("mt3561VideoDiagnostics").orNull == "true"
-        versionCode = if (baseline || videoDiagnostics) 136 else 146
+        versionCode = if (baseline || videoDiagnostics) 136 else 150
         versionName = when {
             baseline -> "0.3.16-mt3561.1-baseline"
             videoDiagnostics -> "0.3.16-mt3561.8-video-diag6"
-            else -> "0.3.26"
+            else -> "0.3.30"
         }
 
     }

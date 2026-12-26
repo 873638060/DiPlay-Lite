@@ -28,7 +28,7 @@ internal object CarHotspotSetup {
 
     // Expose direct hotspot startup without ADB on legacy Android (API <= 22) or verified ECARX units.
     fun isDirectHotspotSupported(context: Context): Boolean =
-        (realSdkInt() <= 22 && !isBydHeadUnit(context)) || isLegacyEcarxHeadUnit(context)
+        AirPlayPersistence.isMt3561() || (realSdkInt() <= 22 && !isBydHeadUnit(context)) || isLegacyEcarxHeadUnit(context)
 
     fun bootLaunchNeedsAdb(context: Context): Boolean =
         CarHotspotSettings.shouldEnable(context, true, AirPlayPersistence.loadWirelessHotspotMode(context)) &&

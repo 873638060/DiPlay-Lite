@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.media
 
 import android.view.Surface
+import com.shilapi.xcertplay.airplay.FirstFrameSubmission
 import com.shilapi.xcertplay.airplay.VideoCodec
 import java.util.ArrayDeque
 import java.util.concurrent.locks.ReentrantLock
@@ -16,6 +17,7 @@ internal sealed interface VideoJob {
         val senderNanos: Long = 0L,
         val arrivalNanos: Long = 0L,
         val touchSentNs: Long = 0L,
+        val firstSubmission: FirstFrameSubmission? = null,
     ) : VideoJob
     data class SurfaceChanged(val surface: Surface?) : VideoJob
     /** Stop rendering to a surface that is going away; completes [request] once the codec has let go. */

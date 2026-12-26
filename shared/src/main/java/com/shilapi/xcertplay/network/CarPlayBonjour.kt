@@ -195,6 +195,9 @@ class CarPlayBonjour(
     private val lastProbe = AtomicReference("not_started")
 
     /** Includes zero counts so a silent discovery interval is visible in exported reports. */
+    fun hasPeerDiscoveryActivity(): Boolean =
+        addedCount.get() > 0 || resolvedCount.get() > 0 || probeCount.get() > 0
+
     fun diagnosticSnapshot(): String =
         "bonjourAdded=${addedCount.get()} bonjourResolved=${resolvedCount.get()} " +
             "bonjourAddressMismatch=${addressMismatchCount.get()} connectProbes=${probeCount.get()} " +

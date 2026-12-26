@@ -720,4 +720,9 @@
     <string name="settings_frame_generation">Generación de fotogramas ×2 (experimental)</string>
     <string name="settings_frame_generation_description">Genera un fotograma intermedio por cada par. Una entrada de 60 FPS apunta a 120 FPS de salida. Se aplica en la próxima conexión de CarPlay.</string>
     <string name="settings_frame_generation_fallback">La generación de fotogramas no está disponible. Se usa la salida de vídeo directa.</string>
+    <string name="home_wifi_scan_advisory">En Android 6, la búsqueda de redes Wi-Fi en segundo plano puede interrumpir las indicaciones de voz con Wi-Fi Direct. Con el coche aparcado, prueba el punto de acceso del coche y compara el sonido.</string>
+    <string name="home_open_wifi_settings">Abrir ajustes de Wi-Fi</string>
+    <string name="home_mt3561_preset_active">Preajuste de baja latencia MT3561 activo</string>
+    <string name="home_mt3561_preset_apply">Aplicar preajuste de baja latencia MT3561</string>
+    <string name="video_readout_nav_health">Pérdida nav %1$d · relleno %2$d</string>
 </resources>

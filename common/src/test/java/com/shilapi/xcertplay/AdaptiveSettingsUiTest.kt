@@ -355,6 +355,44 @@ class AdaptiveSettingsUiTest {
         assertEquals("home", ReflectionHelpers.getField<String>(screen, "page"))
     }
 
+    @Test
+    @Config(sdk = [23], qualifiers = "en-w1024dp-h600dp-land")
+    fun mt3561PresetNeedsAnExplicitActionAndLeavesOtherSettingsAlone() {
+        NavigationMusicProfile.enabled = true
+        val hardware = android.os.Build.HARDWARE
+        try {
+            org.robolectric.shadows.ShadowBuild.setHardware("mt3561")
+            AirPlayPersistence.saveDisplayScalePermille(context, 667)
+            AirPlayPersistence.saveFps(context, 45)
+            AirPlayPersistence.saveVideoScaling(context, CarPlayVideoScaling.FSR)
+            AirPlayPersistence.saveFrameGenerationEnabled(context, true)
+            AirPlayPersistence.saveHevcTransportEnabled(context, true)
+            AirPlayPersistence.saveDirectSurfaceView(context, false)
+            AirPlayPersistence.saveVideoReadout(context, true)
+            val screen = openSettings()
+            ReflectionHelpers.setField(screen, "settingsCategory", SettingsCategory.ADVANCED)
+            ReflectionHelpers.callInstanceMethod<Unit>(screen, "render")
+            assertTrue(AirPlayPersistence.loadHevcTransportEnabled(screen))
+            assertFalse(AirPlayPersistence.loadMtkHevcTrial(screen))
+            assertEquals(667, AirPlayPersistence.loadDisplayScalePermille(screen))
+            val trial = descendants(screen.window.decorView).filterIsInstance<Switch>()
+                .single { it.contentDescription == screen.getString(R.string.settings_mt3561_hevc_trial) }
+            trial.performClick()
+            assertTrue(AirPlayPersistence.loadMtkHevcTrial(screen))
+            texts(screen).single { it.text == screen.getString(R.string.settings_mt3561_direct_preset) }.performClick()
+            assertFalse(AirPlayPersistence.loadHevcTransportEnabled(screen))
+            assertFalse(AirPlayPersistence.loadFrameGenerationEnabled(screen))
+            assertEquals(CarPlayVideoScaling.OFF, AirPlayPersistence.loadVideoScaling(screen))
+            assertEquals(1000, AirPlayPersistence.loadDisplayScalePermille(screen))
+            assertEquals(30, AirPlayPersistence.loadFps(screen))
+            assertTrue(AirPlayPersistence.loadDirectSurfaceView(screen))
+            assertTrue(AirPlayPersistence.loadVideoReadout(screen))
+        } finally {
+            org.robolectric.shadows.ShadowBuild.setHardware(hardware)
+            NavigationMusicProfile.enabled = false
+        }
+    }
+
     @Test fun advancedContainsOnlyTheSupportedSwitches() {
         val screen = openSettings()
         selectSettingsCategoryForTest(screen, R.string.settings_advanced)

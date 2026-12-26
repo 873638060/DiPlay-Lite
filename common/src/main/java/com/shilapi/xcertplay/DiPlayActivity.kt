@@ -642,7 +642,7 @@ class DiPlayActivity : ComponentActivity() {
             })
             connectButton = button(getString(R.string.connect_phone), true) {
                 if (CarPlayBackgroundSession.hasSession()) openProjection() else connect(true)
-            }.also { addView(it, matchButton(16, 54)) }
+            }.also { addView(it, matchButton(16, 60)) }
 
             val startupProblem = hotspotStartupResult?.takeIf {
                 it != CarHotspotTethering.Result.READY && it != CarHotspotTethering.Result.CANCELLED &&
@@ -654,20 +654,47 @@ class DiPlayActivity : ComponentActivity() {
             } else null
             if (hotspotWarning != null) {
                 addView(label(hotspotWarning, 15, WARNING).apply { setPadding(0, dp(12), 0, 0) })
-                addView(button(getString(R.string.open_car_hotspot_settings), false, ::openCarWifiSettings), matchButton(8, 48))
+                addView(button(getString(R.string.open_car_hotspot_settings), false, ::openCarWifiSettings), matchButton(8, 54))
+            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.M &&
+                mode == WirelessHotspotMode.WIFI_P2P &&
+                checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                addView(label(getString(R.string.home_wifi_scan_advisory), 14, WARNING).apply {
+                    setPadding(0, dp(12), 0, 0)
+                })
+                addView(button(getString(R.string.home_open_wifi_settings), false, ::openCarWifiSettings), matchButton(8, 54))
             }
 
-            addView(button(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(8, 48))
+            addView(button(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(8, 54))
             disconnectButton = button(getString(R.string.disconnect), false) {
                 disconnectButton?.isEnabled = false
                 CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
             }.apply { visibility = View.GONE }
-            addView(disconnectButton, matchButton(8, 48))
+            addView(disconnectButton, matchButton(8, 54))
         }
         val actions = card().apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(button(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(0, 54))
-            addView(button(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(12, 54))
+            if (AirPlayPersistence.isMt3561()) {
+                val presetActive = AirPlayPersistence.isDirectVideoPresetActive(this@DiPlayActivity)
+                val badge = button(
+                    getString(if (presetActive) R.string.home_mt3561_preset_active else R.string.home_mt3561_preset_apply),
+                    false,
+                ) {
+                    if (!presetActive) {
+                        AirPlayPersistence.saveDirectVideoPreset(this@DiPlayActivity)
+                        markReconnectNeeded()
+                        render()
+                        toast(getString(R.string.saved_for_your_next_connection))
+                    }
+                }.apply {
+                    isEnabled = !presetActive
+                    setTextColor(if (presetActive) Color.rgb(122, 214, 156) else WARNING)
+                }
+                addView(badge, matchButton(0, 54))
+                addView(space(12))
+            }
+            addView(button(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(0, 60))
+            addView(button(getString(R.string.settings), false) { page = "settings"; render() }, matchButton(12, 60))
         }
         val panels = if (sideBySide) row().apply {
             addView(connection, LinearLayout.LayoutParams(0, -2, 1.45f))
@@ -1303,11 +1330,28 @@ class DiPlayActivity : ComponentActivity() {
         }
         filteredSection(content, SettingsSection.EXPERIMENTAL_DISPLAY,
             getString(R.string.settings_experimental_display), R.drawable.ic_dp_display) { card ->
+            if (AirPlayPersistence.isMt3561()) {
+                card.addView(button(getString(R.string.settings_mt3561_direct_preset), false) {
+                    AirPlayPersistence.saveDirectVideoPreset(this)
+                    markReconnectNeeded()
+                    render()
+                    toast(getString(R.string.saved_for_your_next_connection))
+                }, matchButton(0, 60))
+                card.addView(label(getString(R.string.settings_mt3561_direct_hint), 14, MUTED))
+            }
             toggle(card, getString(R.string.settings_hevc_transport),
                 getString(R.string.settings_hevc_transport_description),
                 AirPlayPersistence.loadHevcTransportEnabled(this)) { enabled ->
                 AirPlayPersistence.saveHevcTransportEnabled(this, enabled)
                 markReconnectNeeded()
+            }
+            if (AirPlayPersistence.isMt3561()) {
+                toggle(card, getString(R.string.settings_mt3561_hevc_trial),
+                    getString(R.string.settings_mt3561_hevc_hint),
+                    AirPlayPersistence.loadMtkHevcTrial(this)) {
+                    AirPlayPersistence.saveMtkHevcTrial(this, it)
+                    markReconnectNeeded()
+                }
             }
             toggle(card, getString(R.string.settings_frame_generation),
                 getString(R.string.settings_frame_generation_description),
@@ -1773,6 +1817,26 @@ class DiPlayActivity : ComponentActivity() {
                 labelFactory = { label(it, 15, MUTED) }, buttonFactory = { title, click -> button(title, false, click) })
                 .also { hotspotJoinControls = it }
             parent.addView(join.build())
+            if (AirPlayPersistence.isMt3561() && !pendingCarHotspotSetup) {
+                val allowed = CarHotspotTethering.permitted(this)
+                if (allowed || CarHotspotSettings.enabled(this)) {
+                    toggle(parent, getString(R.string.auto_car_hotspot_title),
+                        getString(R.string.settings_mt3561_hotspot_hint), CarHotspotSettings.enabled(this)) {
+                        CarHotspotSettings.setEnabled(this, it)
+                        if (!it) startupHotspotCancelled = true
+                        markReconnectNeeded()
+                    }
+                } else {
+                    parent.addView(label(getString(R.string.settings_mt3561_hotspot_hint), 14, MUTED))
+                }
+                if (!allowed) {
+                    parent.addView(button(getString(R.string.settings_mt3561_hotspot_permission), false) {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                        }.onFailure { toast(getString(R.string.hotspot_control_unsupported)) }
+                    }, matchButton(12, 60))
+                }
+            }
         } else if (mode == WirelessHotspotMode.EXISTING_WIFI) {
             parent.addView(label(getString(R.string.existing_wifi_instructions), 16, MUTED))
             parent.addView(button(getString(R.string.open_car_wi_fi_settings), false) { openCarClientWifiSettings() }, matchButton(12, 60))
@@ -1784,7 +1848,8 @@ class DiPlayActivity : ComponentActivity() {
             }, matchButton(12, 60))
         } else {
             parent.addView(label(getString(R.string.turn_the_car_s_wi_fi_switch_on_allow_location_nearby_devic), 16, MUTED))
-            wifiDirectChannelControl(parent)
+            if (realSdkInt() >= 28) wifiDirectChannelControl(parent)
+            else parent.addView(label(getString(R.string.settings_legacy_p2p_auto), 14, MUTED))
             parent.addView(button(getString(R.string.open_car_wi_fi_settings), false) { openCarClientWifiSettings() }, matchButton(12, 60))
         }
     }

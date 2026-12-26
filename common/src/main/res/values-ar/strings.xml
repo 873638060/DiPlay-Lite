@@ -720,4 +720,9 @@
     <string name="settings_frame_generation">توليد الإطارات ×2 (تجريبي)</string>
     <string name="settings_frame_generation_description">يولّد إطارًا وسيطًا لكل زوج. عند إدخال 60 إطارًا في الثانية يكون هدف الإخراج 120 إطارًا في الثانية. يسري عند اتصال CarPlay التالي.</string>
     <string name="settings_frame_generation_fallback">توليد الإطارات غير متاح. يجري استخدام إخراج الفيديو المباشر.</string>
+    <string name="home_wifi_scan_advisory">قد يؤثر فحص شبكات Wi-Fi في الخلفية على Android 6 في صوت الملاحة عند استخدام Wi-Fi Direct. بعد ركن السيارة، جرّب نقطة اتصال السيارة وقارن الصوت.</string>
+    <string name="home_open_wifi_settings">فتح إعدادات Wi-Fi</string>
+    <string name="home_mt3561_preset_active">تم تفعيل إعداد MT3561 منخفض التأخير</string>
+    <string name="home_mt3561_preset_apply">تطبيق إعداد MT3561 منخفض التأخير</string>
+    <string name="video_readout_nav_health">فقد الملاحة %1$d · تعويض %2$d</string>
 </resources>

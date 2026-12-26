@@ -30,6 +30,18 @@ class CurrentScreenListenerTest {
     /** Records the four video deliveries; the 4-argument frame is recorded on its own, not via the 3-argument default. */
     private class RecordingSink : MediaSink {
         val events: MutableList<Event> = Collections.synchronizedList(mutableListOf())
+        var diagnostic: ((String) -> Unit)? = null
+        var firstSubmission: FirstFrameSubmission? = null
+        override fun setVideoDiagnosticHandler(type: Int, handler: (String) -> Unit) {
+            diagnostic = handler
+        }
+        override fun onVideoFrame(
+            type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long,
+            firstSubmission: FirstFrameSubmission?,
+        ) {
+            this.firstSubmission = firstSubmission
+            onVideoFrame(type, naluBytes, senderNanos, arrivalNanos)
+        }
         override fun onVideoCodec(type: Int, codec: VideoCodec) { events += Event.Codec(type, codec) }
         override fun onVideoConfig(type: Int, codecData: ByteArray) { events += Event.CodecData(type, codecData.toList()) }
         override fun onVideoFrame(type: Int, naluBytes: ByteArray) { events += Event.Frame(type, naluBytes.toList()) }
@@ -103,6 +115,51 @@ class CurrentScreenListenerTest {
     }
 
     @Test
+    fun onlyTheCurrentMainSubmissionCanConfirmAConnectionAndDiagnosticTextNeverDoes() {
+        val sink = RecordingSink()
+        val engine = CarPlayMediaEngine(sink)
+        val confirmations = mutableListOf<AirPlaySession>()
+        val listener = object : AirPlaySessionListener {
+            override fun onVideoFrameRendered(session: AirPlaySession) { confirmations += session }
+        }
+        val first = testSession(listener)
+        val next = testSession(listener)
+        fun setup(session: AirPlaySession, type: Int, id: Long): FirstFrameSubmission? {
+            assertNotNull(engine.onScreen(session, type, mapOf("streamConnectionID" to id)))
+            val screen = streamsOf(engine).getValue(CarPlayMediaEngine.StreamKey(session, type)) as ScreenStream
+            listenerOf(screen).onFrame(timedFrame, 1L, 2L)
+            return sink.firstSubmission
+        }
+        try {
+            withSharedSecret(first)
+            withSharedSecret(next)
+            val stale = checkNotNull(setup(first, 110, 1L))
+            checkNotNull(sink.diagnostic)("first frame submitted")
+            checkNotNull(sink.diagnostic)("first frame rendered")
+            val oldSession = checkNotNull(setup(first, 110, 2L))
+            stale.submitted()
+            assertTrue(confirmations.isEmpty())
+            val active = checkNotNull(setup(next, 110, 3L))
+            oldSession.submitted()
+            assertTrue(setup(next, 111, 4L) == null)
+            assertTrue(confirmations.isEmpty())
+            sink.diagnostic = null
+            active.submitted()
+            active.submitted()
+            assertEquals(listOf(next), confirmations)
+            val tornDown = checkNotNull(setup(next, 110, 5L))
+            engine.onTeardown(next, 110)
+            tornDown.submitted()
+            assertEquals(listOf(next), confirmations)
+        } finally {
+            engine.onSessionClosed(first)
+            engine.onSessionClosed(next)
+            first.close()
+            next.close()
+        }
+    }
+
+    @Test
     fun onScreenStopsTheReplacedStreamsListenerForTheSameKey() {
         val sink = RecordingSink()
         val engine = CarPlayMediaEngine(sink)
@@ -157,7 +214,7 @@ class CurrentScreenListenerTest {
         ScreenStream::class.java.getDeclaredField("listener").apply { isAccessible = true }
             .get(screen) as ScreenStream.Listener
 
-    private fun testSession(): AirPlaySession = AirPlaySession(
+    private fun testSession(listener: AirPlaySessionListener = object : AirPlaySessionListener {}) = AirPlaySession(
         socket = Socket(),
         config = AirPlayConfig(
             deviceName = "test",
@@ -169,7 +226,7 @@ class CurrentScreenListenerTest {
         identity = AirPlayIdentity.generate(),
         pairings = PairingStore(),
         mfi = null,
-        listener = object : AirPlaySessionListener {},
+        listener = listener,
         media = object : AirPlayMediaHandler {},
     )
 }

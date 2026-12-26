@@ -81,6 +81,7 @@ import com.shilapi.xcertplay.airplay.SafeAreaRect
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.location.AndroidCarPlayLocationProvider
 import com.shilapi.xcertplay.media.AndroidMediaSink
+import com.shilapi.xcertplay.media.DecoderMode
 import com.shilapi.xcertplay.media.VideoOutputSnapshot
 import com.shilapi.xcertplay.media.CarPlayTouchMapper
 import com.shilapi.xcertplay.media.CarPlayVideoLayout
@@ -547,8 +548,28 @@ class CarPlayHostActivity : ComponentActivity() {
                     val delays = getString(R.string.video_readout_delays,
                         readoutNumber(decoder.delayMillisSince(previousDecoderOutput)),
                         readoutNumber(renderer?.delayMillisSince(previousRendererOutput)))
-                    val text = getString(R.string.video_readout_value, decoder.width, decoder.height, rates, delays)
+                    val path = sink?.mainDecoderMode()?.let { actual ->
+                        val route = scalingRenderer?.route() ?: if (fallbackVideoView?.holder?.surface === currentSurface)
+                            "SurfaceView" else "TextureView"
+                        val hint = when (actual.hint) {
+                            DecoderMode.Hint.MTK, DecoderMode.Hint.ANDROID ->
+                                getString(R.string.video_ll_request, actual.hint.name)
+                            DecoderMode.Hint.STANDARD -> getString(R.string.video_ll_standard)
+                            DecoderMode.Hint.CONFIG_FALLBACK -> getString(R.string.video_ll_config)
+                            DecoderMode.Hint.RUNTIME_FALLBACK -> getString(R.string.video_ll_runtime)
+                        }
+                        "\n${actual.format} · $route · $hint\n${actual.component}"
+                    }.orEmpty()
+                    val wirelessHealth = if (wirelessEnabled) {
+                        sink?.navigationAudioHealth()?.let { (missing, concealed) ->
+                            "\n" + getString(R.string.video_readout_nav_health, missing, concealed)
+                        }.orEmpty()
+                    } else ""
+                    val text = getString(R.string.video_readout_value, decoder.width, decoder.height, rates, delays) +
+                        path + wirelessHealth
                     if (view.text != text) view.text = text
+                    val hasNavLoss = wirelessEnabled && (sink?.navigationAudioHealth()?.first ?: 0) > 0
+                    view.setTextColor(if (hasNavLoss) Color.rgb(255, 214, 138) else Color.WHITE)
                 }
             }
             previousDecoderOutput = decoder
@@ -557,6 +578,8 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
     private var stageDiagnosticView: TextView? = null
+    private var connectionStepBars: List<View> = emptyList()
+    private var hasRenderedVideoInSession = false
     private var stageStartedAtMillis = 0L
     private var stageWatchdogGeneration = 0
     private var resolutionValueView: TextView? = null
@@ -742,6 +765,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 if (scalingWatchdog.stalled(sampleNow, receiving, renderer?.lastPresentedAtMs ?: 0L)) {
                     failVideoScaling("video arriving without an OpenGL ES presentation")
                 }
+                // Protect original cadence even with detailed reporting and the FPS overlay off.
+                renderer?.sampleLoad(sampleNow, sink?.mainVideoOutputSnapshot(), receiving, LoggingGate.enabled)
                 if (LoggingGate.enabled) {
                     if (visibleVideo) scalingRenderer?.frameGenerationSummary()?.let { cadence ->
                         @Suppress("DEPRECATION")
@@ -794,18 +819,27 @@ class CarPlayHostActivity : ComponentActivity() {
     private var waitingForWifiGeneration: Int? = null
     private val wifiStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (NavigationMusicProfile.enabled && wirelessEnabled && !isCarWifiEnabled() &&
-                wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P && activeAirPlaySession != null &&
-                CarPlayBackgroundSession.isOwner(this)) {
-                restartCarPlay("Car Wi-Fi disabled")
-                return
-            }
-            val generation = waitingForWifiGeneration ?: return
-            if (generation != restartGeneration || !wirelessEnabled || !isCarWifiEnabled()) return
-            waitingForWifiGeneration = null
-            appendLog("Wi-Fi enabled; resuming DiPlay wireless recovery generation=$generation")
-            if (controller == null) maybeStartCarPlay() else reconnectAfterLoss("Car Wi-Fi restored")
+            if (intent.action == android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) onCarWifiStateChanged()
         }
+    }
+
+    private fun onCarWifiStateChanged() {
+        if (!NavigationMusicProfile.enabled || !wirelessEnabled || shuttingDown.get() ||
+            isFinishing || isDestroyed || startupRetryStopped || handshakeResetInProgress) return
+        // The Activity owns the session. The receiver can outlive a hand-off to another host.
+        val initialStart = controller == null && activeAirPlaySession == null && restartGeneration == 0
+        if (!CarPlayBackgroundSession.acceptsWifiChange(this, initialStart)) return
+        if (!isCarWifiEnabled()) {
+            if (wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P && activeAirPlaySession != null) {
+                if (menuOpen) recoveryPendingAfterMenu = true else restartCarPlay("Car Wi-Fi disabled")
+            }
+            return
+        }
+        val generation = waitingForWifiGeneration ?: return
+        if (generation != restartGeneration) return
+        waitingForWifiGeneration = null
+        appendLog("Wi-Fi enabled; resuming DiPlay wireless recovery generation=$generation")
+        if (controller == null) maybeStartCarPlay() else reconnectAfterLoss("Car Wi-Fi restored")
     }
 
     private fun isCarWifiEnabled(): Boolean = runCatching {
@@ -820,6 +854,8 @@ class CarPlayHostActivity : ComponentActivity() {
             waitingForWifiGeneration = restartGeneration
             appendLog("Wireless recovery waiting for car Wi-Fi to be enabled generation=$restartGeneration")
         }
+        val waiting = getString(R.string.turn_on_wi_fi_in_the_head_unit_s_settings_to_connect)
+        if (latestStage != waiting) setConnectionStage(waiting, exact = true)
         return true
     }
     private var sessionLog: SessionLogFile? = null
@@ -2085,6 +2121,27 @@ class CarPlayHostActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         panel.addView(title)
+        val stepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val stepBars = List(ConnectionStageProgress.TOTAL_STEPS) { index ->
+            View(this).apply {
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(72, 168, 182, 202))
+                    cornerRadius = dp(3).toFloat()
+                }
+            }.also { bar ->
+                stepRow.addView(
+                    bar,
+                    LinearLayout.LayoutParams(0, dp(6), 1f).apply {
+                        if (index > 0) marginStart = dp(6)
+                    },
+                )
+            }
+        }
+        connectionStepBars = stepBars
+        panel.addView(stepRow, LinearLayout.LayoutParams(dp(260), dp(6)).apply { bottomMargin = dp(12) })
         val stage = TextView(this).apply {
             text = getString(R.string.getting_carplay_ready)
             gravity = Gravity.CENTER
@@ -2241,6 +2298,7 @@ class CarPlayHostActivity : ComponentActivity() {
         settingsGestureHint = gestureHint
         stageStatusView = stage
         connectionPanel = viewport
+        updateConnectionStepBars(stage.text?.toString().orEmpty())
         updateDebugOverlays()
         return root
     }
@@ -4276,6 +4334,8 @@ class CarPlayHostActivity : ComponentActivity() {
             videoWidth = videoWidth,
             videoHeight = videoHeight,
             navigationPromptFocus = AirPlayPersistence.loadNavigationPromptFocus(this),
+            mtkHevcTrial = AirPlayPersistence.loadMtkHevcTrial(this) && AirPlayPersistence.loadHevcTransportEnabled(this),
+            wirelessNavigation = wirelessEnabled && AirPlayPersistence.isMt3561(),
             mediaChannel = AirPlayPersistence.loadMediaAudioChannel(this),
             navigationChannel = AirPlayPersistence.loadNavigationAudioChannel(this),
             mediaVolumePercent = AirPlayPersistence.loadMediaVolumePercent(this),
@@ -4380,7 +4440,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     setConnectionStage(getString(R.string.carplay_session_ended_reconnecting))
-                    appendLog("AirPlay session ended; reconnecting from scratch")
+                    appendLog("AirPlay session ended")
                     reconnectAfterLoss("AirPlay session ended")
                 }
             }
@@ -4401,7 +4461,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     setConnectionStage(getString(R.string.transport_error_reconnecting))
-                    appendLog("CarPlay transport error: $message; reconnecting from scratch")
+                    appendLog("CarPlay transport error: $message")
                     reconnectAfterLoss("CarPlay transport error: $message")
                 }
             }
@@ -4639,6 +4699,7 @@ class CarPlayHostActivity : ComponentActivity() {
             listener = createSessionListener(controllerGeneration),
             media = media,
             reportStatus = createStatusReporter(controllerGeneration),
+            observeLegacyWifi = LoggingGate.enabled && AirPlayPersistence.isMt3561(),
             loadPairRecord = { AirPlayPersistence.loadLockdownRecord(this) },
             savePairRecord = { record -> AirPlayPersistence.saveLockdownRecord(this, record) },
             clearPairRecord = { AirPlayPersistence.clearLockdownRecord(this) },
@@ -5153,6 +5214,7 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         if (deferReconnectUntilWifiEnabled()) return
+        waitingForWifiGeneration = null
         startCarPlay(size)
     }
 
@@ -5297,13 +5359,14 @@ class CarPlayHostActivity : ComponentActivity() {
         appendLog("$reason; retrying in ${delayMillis}ms generation=$generation startupFailure=$startupFailure startupRetries=${startupRetryBudget.retries}")
         mainHandler.postDelayed(
             {
+                // A Wi-Fi broadcast may already have retired this controller and scheduled a new retry.
+                if (generation != restartGeneration) return@postDelayed
                 reconnectScheduled = false
-                if (menuOpen && generation == restartGeneration) recoveryPendingAfterMenu = true
+                if (menuOpen) recoveryPendingAfterMenu = true
                 if (
                     shuttingDown.get() ||
                     menuOpen ||
-                    handshakeResetInProgress || startupRetryStopped ||
-                    generation != restartGeneration
+                    handshakeResetInProgress || startupRetryStopped
                 ) {
                     return@postDelayed
                 }
@@ -5335,6 +5398,9 @@ class CarPlayHostActivity : ComponentActivity() {
         Log.i(TAG, "$reason; rebuilding stack at ${size.width}x${size.height}")
         val generation = ++restartGeneration
         handshakeResetInProgress = true
+        activeAirPlaySession = null
+        waitingForWifiGeneration = null
+        reconnectScheduled = false
         val oldController = controller
         val oldSink = sink
         CarPlayMediaKeys.detach(oldController)
@@ -5519,6 +5585,8 @@ class CarPlayHostActivity : ComponentActivity() {
         if (!shuttingDown.compareAndSet(false, true)) { completion(); return }
         startupRetryBudget.disconnected()
         restartGeneration += 1
+        waitingForWifiGeneration = null
+        reconnectScheduled = false
         mainHandler.removeCallbacks(applyDisplaySize)
         val oldController = controller
         val oldSink = sink
@@ -5789,13 +5857,11 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val contacts = CarPlayTouchMapper.contacts(event, content)
         val queued = controller?.sendTouch(contacts) ?: false
-        if (queued && contacts.isNotEmpty() && event.actionMasked in setOf(
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_POINTER_DOWN,
-                MotionEvent.ACTION_MOVE,
-                MotionEvent.ACTION_UP,
-            )) {
-            scalingRenderer?.noteDrag()
+        if (queued && contacts.isNotEmpty()) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> scalingRenderer?.noteDrag()
+            }
         }
         if (queued && wirelessEnabled && contacts.isNotEmpty()) {
             activeAirPlaySession?.let {
@@ -5861,6 +5927,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun setConnectionStage(message: String, exact: Boolean = false) {
         latestStage = message
         stageStatusView?.text = if (exact) message else friendlyStage(message)
+        updateConnectionStepBars(message, failed = false)
         // Monotonic, not wall clock: these units boot with unset RTCs
         // (2018) that jump years when time syncs, and a wall-clock age
         // turned that into a 278,984,999-second wait on issue #373.
@@ -5892,12 +5959,38 @@ class CarPlayHostActivity : ComponentActivity() {
             friendly
         }
         stageStatusView?.text = withRetryDetail(base, message)
+        updateConnectionStepBars(message, failed = true)
         updateDebugOverlays()
+    }
+
+    private fun updateConnectionStepBars(message: String, failed: Boolean = false) {
+        if (connectionStepBars.isEmpty()) return
+        val current = ConnectionStageProgress.stepFor(message)
+        connectionStepBars.forEachIndexed { index, bar ->
+            val color = when {
+                index < current -> Color.rgb(122, 214, 156)
+                index == current -> if (failed) Color.rgb(240, 179, 92) else Color.rgb(166, 200, 255)
+                else -> Color.argb(72, 168, 182, 202)
+            }
+            (bar.background as? GradientDrawable)?.setColor(color)
+        }
     }
 
     private fun updateDebugOverlays() {
         statusScrollView?.visibility = View.GONE
-        connectionPanel?.visibility = if (activeScreenStreamTypes.isEmpty()) View.VISIBLE else View.GONE
+        if (SCREEN_TYPE_MAIN in activeScreenStreamTypes) {
+            hasRenderedVideoInSession = true
+        }
+        val showConnection = activeScreenStreamTypes.isEmpty()
+        connectionPanel?.let { panel ->
+            if (showConnection) {
+                panel.setBackgroundColor(
+                    if (hasRenderedVideoInSession) Color.argb(216, 14, 18, 26)
+                    else WaitingScreenColors.of().background,
+                )
+            }
+            panel.visibility = if (showConnection) View.VISIBLE else View.GONE
+        }
         updateVideoReadout()
     }
 
@@ -6223,6 +6316,8 @@ internal object CarPlayBackgroundSession {
     private var stopping = false
     private var owner: Any? = null
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
+    @Synchronized fun acceptsWifiChange(candidate: Any, initialStart: Boolean): Boolean =
+        !stopping && (owner === candidate || (initialStart && owner == null))
     @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
     private val stopWaiters = mutableListOf<() -> Unit>()
 

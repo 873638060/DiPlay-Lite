@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamReceiveStatsTest {
+    @Test fun boundedMonotonicSpansAndClockStepsIgnoreOldDuplicatesAndHandleWrap() {
+        var clock = 1L
+        val lines = mutableListOf<String>()
+        val stats = StreamReceiveStats("audio", lines::add) { clock }
+        fun receive(seq: Int, time: Int) {
+            stats.reading()
+            clock += 250_000_000L
+            stats.received(80, seq, time)
+            stats.processed()
+        }
+        receive(65535, -320)
+        receive(0, 0)
+        receive(0, -1)
+        receive(1, 320)
+        receive(2, 640)
+        stats.flush(true)
+        assertTrue(lines.single().contains("readMonoMs=[0-250,250-500,500-750,750-1000]"))
+        assertTrue(lines.single().contains("rtpStep=320 stepN=3 stepChanges=0"))
+    }
+
     @Test fun linksSequenceGapsToTheSameLongReadAndResetsOnlyWindowCounters() {
         var clock = 1L
         val output = mutableListOf<String>()

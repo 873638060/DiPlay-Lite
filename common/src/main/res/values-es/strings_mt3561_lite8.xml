@@ -21,4 +21,15 @@
     <string name="settings_video_readout_description">Muestra la resolución, los FPS de origen y salida, y los retardos medios de procesamiento en CarPlay.</string>
     <string name="video_readout_rates">Origen / Salida  %1$s / %2$s FPS</string>
     <string name="video_readout_delays">Retardo de decodificación / renderizado  %1$s / %2$s ms</string>
+    <string name="settings_mt3561_direct_preset">Aplicar el perfil de baja latencia de MT3561</string>
+    <string name="settings_mt3561_direct_hint">La próxima conexión usará H.264, resolución nativa, 30 FPS y SurfaceView directo sin escalado ni generación de fotogramas. Combinar FSR y generación puede reducir los FPS. Los efectos se pausan con carga alta.</string>
+    <string name="settings_mt3561_hevc_trial">Solicitud de baja latencia MTK H.265 (experimental)</string>
+    <string name="settings_mt3561_hevc_hint">Requiere transporte H.265. Vuelve a conectar para aplicar. El decodificador puede ignorar la solicitud. Si falla el inicio o se bloquea, se usará el modo normal. Si hay distorsión, desactiva y vuelve a conectar.</string>
+    <string name="settings_legacy_p2p_auto">El sistema elige automáticamente el canal Wi-Fi Direct.</string>
+    <string name="settings_mt3561_hotspot_permission">Permitir cambios en la configuración del sistema</string>
+    <string name="settings_mt3561_hotspot_hint">Intenta iniciar el punto de acceso guardado del coche en la próxima conexión. Puede desconectar el Wi-Fi y requiere permiso para cambiar ajustes del sistema. Desactiva para iniciarlo manualmente.</string>
+    <string name="video_ll_request">Solicitud LL %1$s</string>
+    <string name="video_ll_standard">Normal</string>
+    <string name="video_ll_config">Fallo al iniciar</string>
+    <string name="video_ll_runtime">Fallo en uso</string>
 </resources>

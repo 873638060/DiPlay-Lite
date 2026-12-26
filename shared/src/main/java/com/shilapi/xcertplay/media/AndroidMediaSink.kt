@@ -20,6 +20,7 @@ import com.shilapi.xcertplay.airplay.AudioCodecKind
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.AudioFormat
 import com.shilapi.xcertplay.airplay.AudioStreamId
+import com.shilapi.xcertplay.airplay.FirstFrameSubmission
 import com.shilapi.xcertplay.airplay.MediaSink
 import com.shilapi.xcertplay.airplay.MicrophoneConfig
 import com.shilapi.xcertplay.airplay.VideoCodec
@@ -490,6 +491,8 @@ class AndroidMediaSink(
      */
     private val videoPacingDelayMillis: Int = 0,
     private val navigationPromptFocus: Boolean = false,
+    private val mtkHevcTrial: Boolean = false,
+    private val wirelessNavigation: Boolean = false,
 ) : MediaSink {
     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
@@ -539,6 +542,29 @@ class AndroidMediaSink(
     internal var detachGraceNanos = 500_000_000L
     private val mediaAudioTypes = mutableSetOf<AudioStreamId>()
     private val audioRenderers = ConcurrentHashMap<AudioStreamId, AudioRenderer>()
+    private var finishingPrompt: Pair<AudioStreamId, AudioRenderer>? = null
+    private val promptLoss = PromptLossWindow()
+
+    @Synchronized private fun cancelFinishingPrompt() {
+        finishingPrompt?.second?.close()
+        finishingPrompt = null
+    }
+
+    @Synchronized override fun cancelPromptTail(session: AirPlaySession) {
+        if (finishingPrompt?.first?.session === session) cancelFinishingPrompt()
+    }
+
+    @Synchronized override fun onAudioFinished(id: AudioStreamId) {
+        val renderer = audioRenderers[id]
+        if (renderer == null || !renderer.isPrompt) {
+            onAudioStopped(id)
+            return
+        }
+        cancelFinishingPrompt()
+        audioRenderers.remove(id)
+        finishingPrompt = id to renderer
+        renderer.finish()
+    }
     private val microphoneUplinks = ConcurrentHashMap<AudioStreamId, MicrophoneUplink>()
     private val audioModeLock = Any()
     private var communicationModeStream: AudioStreamId? = null
@@ -591,8 +617,13 @@ class AndroidMediaSink(
         }
     }
 
+    fun mainDecoderMode(): DecoderMode? = videoDecoders[MAIN_SCREEN_TYPE]?.decoderMode
+
     fun mainVideoOutputSnapshot(): VideoOutputSnapshot? =
         videoDecoders[MAIN_SCREEN_TYPE]?.outputSnapshot()
+
+    /** Cumulative (missingPackets, concealedPackets) observed across navigation prompts. */
+    fun navigationAudioHealth(): Pair<Int, Int> = promptLoss.snapshot()
 
     fun noteMainTextureFrame(surface: Surface, timestampNs: Long, observedNs: Long) {
         if (surfaces[MAIN_SCREEN_TYPE] === surface) {
@@ -770,10 +801,16 @@ class AndroidMediaSink(
         }
     }
 
-    override fun onVideoFrame(type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long) {
+    override fun onVideoFrame(type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long) =
+        onVideoFrame(type, naluBytes, senderNanos, arrivalNanos, null)
+
+    override fun onVideoFrame(
+        type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long,
+        firstSubmission: FirstFrameSubmission?,
+    ) {
         synchronized(videoOwnershipLock) {
             if (videoClosed) return
-            videoDecoder(type).submit(naluBytes, senderNanos, arrivalNanos)
+            videoDecoder(type).submit(naluBytes, senderNanos, arrivalNanos, firstSubmission)
             mirrorDecoders(type).forEach { it.submit(naluBytes) }
         }
     }
@@ -821,6 +858,7 @@ class AndroidMediaSink(
 
     override fun onAudioStopped(id: AudioStreamId) {
         synchronized(this) {
+            if (finishingPrompt?.first == id) cancelFinishingPrompt()
             audioRenderers.remove(id)?.close()
             callEchoReferences.remove(id)
         }
@@ -1039,6 +1077,7 @@ class AndroidMediaSink(
         recoveryExecutor.shutdownNow()
         // Audio workers close asynchronously; none may reacquire focus after their sink closes.
         audioFocusCoordinator.close()
+        cancelFinishingPrompt()
         audioRenderers.values.forEach(AudioRenderer::close)
         audioRenderers.clear()
         callEchoReferences.clear()
@@ -1069,6 +1108,8 @@ class AndroidMediaSink(
         videoWidth,
         videoHeight,
         preferSoftwareHevcDecoder,
+        mtkHevcTrial = mtkHevcTrial && type == MAIN_SCREEN_TYPE && statsLabel == null,
+        catchUp = wirelessNavigation && type == MAIN_SCREEN_TYPE && statsLabel == null,
         requestKeyFrame = { requestVideoRecovery(type) },
         report = { videoDiagnosticHandlers[type]?.invoke(it) },
         statsLabel = statsLabel,
@@ -1089,6 +1130,9 @@ class AndroidMediaSink(
             callEchoReferences.remove(id)
             null
         }
+        val isPrompt = wirelessNavigation && id.type == 101 && format.codec == AudioCodecKind.OPUS &&
+            format.audioType in setOf("default", "navigation", "alert")
+        if (isPrompt) cancelFinishingPrompt()
         return AudioRenderer(
             format,
             advancedAudioChannelMapping,
@@ -1102,6 +1146,13 @@ class AndroidMediaSink(
             onAudioDiagnostic,
             echoReference,
             callVoiceFilter && format.audioType == TELEPHONY_AUDIO_TYPE,
+            isPrompt = isPrompt,
+            promptLoss = if (isPrompt) promptLoss else null,
+            onExit = { finished ->
+                synchronized(this) {
+                    if (finishingPrompt?.second === finished) finishingPrompt = null
+                }
+            },
             volumePercent = when (format.audioType) {
                 "media" -> mediaVolumePercent
                 "navigation" -> navigationVolumePercent
@@ -1174,6 +1225,8 @@ private class VideoDecoder(
     private val width: Int,
     private val height: Int,
     private val preferSoftwareHevcDecoder: Boolean,
+    private val mtkHevcTrial: Boolean,
+    catchUp: Boolean,
     private val requestKeyFrame: () -> Unit,
     private val report: (String) -> Unit,
     statsLabel: String? = null,
@@ -1197,6 +1250,7 @@ private class VideoDecoder(
     // Per queued presentation time (decode thread only): when it was queued, and whether it is a paced
     // frame's local time rather than the queue time.
     private val queuedPresentationUs = LongArray(64)
+    private val queuedSubmissions = arrayOfNulls<FirstFrameSubmission>(queuedPresentationUs.size)
     private val queuedTouchNs = LongArray(64)
     private val queuedAtNanos = LongArray(64)
     private val queuedPaced = BooleanArray(64)
@@ -1209,9 +1263,15 @@ private class VideoDecoder(
     // The decoder releases a frame only once later input arrives, so a frame queued before a still-screen
     // gap waits for the next one; such waits are not decode time and are left out of the stats.
     private var lastQueuedNanos = 0L
+    private val burst = if (catchUp && pacingDelayNanos == 0L) WirelessVideoBurst() else null
+    private var burstSkipped = 0
     private var resumedAtNanos = 0L
     private var lastQueuedLocalNanos = 0L
     private val outputInfo = MediaCodec.BufferInfo()
+    @Volatile var decoderMode: DecoderMode? = null
+        private set
+    private val hevcTrialActive: Boolean
+        get() = mtkHevcTrial && decoderMode?.let { it.format == "H.265" && it.hint == DecoderMode.Hint.MTK } == true
     private val runtimeFallback = DecoderRuntimeFallback()
     private var usingLowLatencyTuning = false
     private val queue = VideoDecodeQueue()
@@ -1257,10 +1317,14 @@ private class VideoDecoder(
         queue.offer(VideoJob.Config(codec, codecData))
     }
 
-    fun submit(nalus: ByteArray, senderNanos: Long = 0L, arrivalNanos: Long = 0L) {
+    fun submit(
+        nalus: ByteArray, senderNanos: Long = 0L, arrivalNanos: Long = 0L,
+        firstSubmission: FirstFrameSubmission? = null,
+    ) {
         val touchSentNs = stats.onReceived(nalus.size)
         // Pacing runs on the worker, in queue order: callbacks of a replaced stream may still deliver here.
-        queue.offer(VideoJob.Frame(nalus, senderNanos = senderNanos, arrivalNanos = arrivalNanos, touchSentNs = touchSentNs))
+        queue.offer(VideoJob.Frame(nalus, senderNanos = senderNanos, arrivalNanos = arrivalNanos,
+            touchSentNs = touchSentNs, firstSubmission = firstSubmission))
     }
 
     fun setSurface(surface: Surface?) {
@@ -1352,7 +1416,7 @@ private class VideoDecoder(
                                     queue.discardFrames()
                                     recover("video backlog exceeded 800 ms", allowRebuild = false)
                                 }
-                            } else feed(job.nalus, localTimeOf(job), job.touchSentNs, job.senderNanos)
+                            } else feed(job, localTimeOf(job))
                         }
                         is VideoJob.SurfaceChanged -> changeSurface(job.surface)
                         is VideoJob.DetachSurface -> detach(job.request)
@@ -1401,7 +1465,7 @@ private class VideoDecoder(
                             rebuiltForSurface = true
                             recover("new surface has inputs but no output", forceRebuild = true)
                         } else if (outputSurface != null && stats.shouldRecoverDegeneratePipeline()) {
-                            recover("pipeline receiving frames but 0 rendered", allowRebuild = false)
+                            recover("pipeline receiving frames but 0 rendered", allowRebuild = false, forceRebuild = hevcTrialActive)
                         } else if (referenceChain.needsKeyFrame && lastConfig != null && outputSurface != null) {
                             requestKeyFrameIfDue()
                         }
@@ -1508,33 +1572,47 @@ private class VideoDecoder(
             }
         }
         var next: MediaCodec? = null
-        val mtkName = if (mime == MediaFormat.MIMETYPE_VIDEO_AVC && realSdkInt() == 23) defaultDecoderName(mime) else null
+        val hevcOptIn = mtkHevcTrial && !nativeSizing && !defaultBroken && !preferSoftwareHevcDecoder
+        val mtkName = if (realSdkInt() == 23 && (mime == MediaFormat.MIMETYPE_VIDEO_AVC || hevcOptIn))
+            defaultDecoderName(mime) else null
         val lowLatencyHw = if (!runtimeFallback.disabled && !defaultBroken && !nativeSizing &&
             !(mime == MediaFormat.MIMETYPE_VIDEO_HEVC && preferSoftwareHevcDecoder)) {
             lowLatencyHardwareDecoderName(mime)
         } else null
         val firstAttempt = when {
-            !runtimeFallback.disabled && mtkName.equals("OMX.MTK.VIDEO.DECODER.AVC", ignoreCase = true) ->
+            !runtimeFallback.disabled && allowMtkHint(realSdkInt(), mime, mtkName, hevcOptIn) ->
                 listOf(DecoderAttempt(mtkName, tuned = true, lowLatency = DecoderLowLatency.MTK))
             lowLatencyHw != null ->
                 listOf(DecoderAttempt(lowLatencyHw, tuned = true, lowLatency = DecoderLowLatency.ANDROID))
             else -> emptyList()
         }
         for (attempt in firstAttempt + attempts) {
-            next = tryConfigure(mime, csd, surface, attempt)
-            if (next != null) break
+            val started = tryConfigure(mime, csd, surface, attempt) ?: continue
+            next = started
+            decoder = started // Keep ownership even if a vendor fails while reporting codec metadata.
+            val hint = when (attempt.lowLatency) {
+                DecoderLowLatency.MTK -> DecoderMode.Hint.MTK
+                DecoderLowLatency.ANDROID -> DecoderMode.Hint.ANDROID
+                DecoderLowLatency.OFF -> when {
+                    runtimeFallback.disabled -> DecoderMode.Hint.RUNTIME_FALLBACK
+                    firstAttempt.isNotEmpty() -> DecoderMode.Hint.CONFIG_FALLBACK
+                    else -> DecoderMode.Hint.STANDARD
+                }
+            }
+            decoderMode = DecoderMode(if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265" else "H.264",
+                safeDecoderName(started), hint)
+            break
         }
         if (next == null) {
             report("decoder configuration failed mime=$mime size=${width}x$height")
         }
-        decoder = next
         renderedFrameLogged = false
         submittedFrameLogged = false
         if (next != null) {
             stats.setOutputSize(width, height)
             observeRenderedFrames(next)
             val decoderName = safeDecoderName(next)
-            report("decoder=$decoderName mime=$mime size=${width}x$height")
+            report("decoder=$decoderName mime=$mime size=${width}x$height hint=${decoderMode?.hint}")
             Log.i(
                 TAG,
                 "video decoder configured name=$decoderName mime=$mime size=${width}x$height",
@@ -1545,7 +1623,7 @@ private class VideoDecoder(
     /** MediaCodec.getName() only exists on API 21+; on older devices it throws NoSuchMethodError. */
     private fun safeDecoderName(codec: MediaCodec): String =
         if (realSdkInt() >= Build.VERSION_CODES.LOLLIPOP) {
-            runCatching { codec.name }.getOrDefault("unknown")
+            runCatching { codec.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
         } else {
             "unknown"
         }
@@ -1798,7 +1876,9 @@ private class VideoDecoder(
         }
     }
 
-    private fun feed(nalus: ByteArray, presentNs: Long = 0L, touchSentNs: Long = 0L, sourceNs: Long = 0L) {
+    private fun feed(frame: VideoJob.Frame, presentNs: Long) {
+        val nalus = frame.nalus
+        val sourceNs = frame.senderNanos
         // Issue #315: the input pump is cut while suspended for reverse —
         // frames must be dropped here, not lazily rebuild the codec below.
         if (reverseSuspended) return
@@ -1855,7 +1935,7 @@ private class VideoDecoder(
         )
         smoothness.inputWait(System.nanoTime() - inputWaitStartedNs)
         if (index < 0) {
-            val forceRebuild = stallRebuildTracker.onStall()
+            val forceRebuild = hevcTrialActive || stallRebuildTracker.onStall()
             recover("video decoder input stalled", allowRebuild = false, forceRebuild = forceRebuild)
             return
         }
@@ -1877,13 +1957,15 @@ private class VideoDecoder(
             val queuedNow = System.nanoTime()
             smoothness.inputSubmit(queuedNow - inputSubmitStartedNs)
             if (lastQueuedNanos != 0L && queuedNow - lastQueuedNanos > STILL_GAP_NS) resumedAtNanos = queuedNow
+            if (lastQueuedNanos != 0L) burst?.input(queuedNow / 1_000_000L, (queuedNow - lastQueuedNanos) / 1_000_000L)
             lastQueuedNanos = queuedNow
             queuedPresentationUs[queuedSlot] = presentationUs
             if (surfaceFirstOutputPending && firstSurfaceInputNs == 0L) {
                 firstSurfaceInputNs = queuedNow
                 report("new surface: first decodable input queued")
             }
-            queuedTouchNs[queuedSlot] = touchSentNs
+            queuedSubmissions[queuedSlot] = frame.firstSubmission
+            queuedTouchNs[queuedSlot] = frame.touchSentNs
             queuedAtNanos[queuedSlot] = queuedNow
             queuedPaced[queuedSlot] = presentNs > 0
             queuedBeforePause[queuedSlot] = false
@@ -1915,7 +1997,7 @@ private class VideoDecoder(
                 // rebuild even though a keyframe wait is already in progress — on the
                 // T3 unit the requested keyframes never unstick the wedged decoder,
                 // so the wait never clears and the plain path never rebuilds.
-                val forceRebuild = !reverseSuspended && stallRebuildTracker.onStall()
+                val forceRebuild = !reverseSuspended && (hevcTrialActive || stallRebuildTracker.onStall())
                 val reason = "video decoder output stalled: $consecutiveInputWithoutOutput frames queued without output" +
                     if (forceRebuild) " (repeated stalls; forcing decoder rebuild)" else ""
                 recover(reason, allowRebuild = false, forceRebuild = forceRebuild)
@@ -1969,6 +2051,17 @@ private class VideoDecoder(
     private fun queuedSlotOf(presentationUs: Long): Int =
         queuedPresentationUs.indices.firstOrNull { queuedPresentationUs[it] == presentationUs } ?: -1
 
+    private fun submissionForOutput(slot: Int): FirstFrameSubmission? {
+        if (slot >= 0) return queuedSubmissions[slot]
+        // Some decoders rewrite timestamps. In that case only confirm an unambiguous stream.
+        val last = (queuedSlot + queuedSubmissions.lastIndex) % queuedSubmissions.size
+        val candidate = queuedSubmissions[last] ?: return null
+        for (i in queuedSubmissions.indices) {
+            if (queuedAtNanos[i] != 0L && queuedSubmissions[i] !== candidate) return null
+        }
+        return candidate
+    }
+
     private fun drainOutput(codec: MediaCodec) {
         val info = outputInfo
         while (running) {
@@ -1986,7 +2079,18 @@ private class VideoDecoder(
                     val queued = if (slot >= 0) queuedAtNanos[slot] else 0L
                     val heldOverGap = queued in 1 until resumedAtNanos
                     if (queued > 0) smoothness.output(now - queued, heldOverGap)
-                    if (queued > 0 && !heldOverGap) stats.onDecodeLatency(now - queued)
+                    if (queued > 0 && !heldOverGap) {
+                        val later = (queuedSlot - slot - 1 + queuedPresentationUs.size) % queuedPresentationUs.size
+                        stats.onDecodeLatency(now - queued, later)
+                        if (shown && !surfaceFirstOutputPending && queuedTouchNs[slot] == 0L &&
+                            info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM == 0 &&
+                            burst?.skip(now / 1_000_000L, later, (now - lastOutputRenderedNs) / 1_000_000L) == true) {
+                            codec.releaseOutputBuffer(index, false)
+                            burstSkipped++
+                            if (burstSkipped == 1 || burstSkipped % 30 == 0) report("wireless burst skipped=$burstSkipped")
+                            continue
+                        }
+                    }
                     val delay = pacingDelay
                     val paced = shown && delay != null && slot >= 0 && queuedPaced[slot]
                     val localNs = info.presentationTimeUs * 1000
@@ -2007,6 +2111,9 @@ private class VideoDecoder(
                         codec.releaseOutputBuffer(index, render)
                     }
                     if (shown) {
+                        // Bind the event to the queued input, never to the latest diagnostic handler.
+                        // Mirrors receive no signal, and output to a parked surface cannot confirm it.
+                        if (running) submissionForOutput(slot)?.submitted()
                         keyRequests.submitted()
                         if (surfaceFirstOutputPending) {
                             surfaceFirstOutputPending = false
@@ -2081,8 +2188,8 @@ private class VideoDecoder(
     }
 
     private fun noteRuntimeFailure() {
-        if (runtimeFallback.onFailure(usingLowLatencyTuning)) {
-            report("video low latency disabled after repeated codec failures; retrying ordinary hardware decoder")
+        if (runtimeFallback.onFailure(usingLowLatencyTuning, experimental = hevcTrialActive)) {
+            report("video low latency disabled after codec failure or stall, retrying ordinary hardware decoder")
         }
     }
 
@@ -2101,6 +2208,10 @@ private class VideoDecoder(
         val codec = decoder
         decoder = null
         usingLowLatencyTuning = false
+        decoderMode = null
+        queuedAtNanos.fill(0L)
+        queuedPresentationUs.fill(-1L)
+        queuedSubmissions.fill(null)
         consecutiveInputWithoutOutput = 0
         if (codec != null) {
             try {
@@ -2172,6 +2283,9 @@ private class AudioRenderer(
     private var routingListener: Any? = null,
     /** Issues #253/#263: this stream's PCM volume in percent (100 = unchanged). */
     private val volumePercent: Int = 100,
+    val isPrompt: Boolean = false,
+    private val promptLoss: PromptLossWindow? = null,
+    private val onExit: (AudioRenderer) -> Unit = {},
 ) : Closeable {
     private data class AudioPacket(val rtp: ByteArray, val sample: Int)
 
@@ -2182,6 +2296,20 @@ private class AudioRenderer(
     private var trackAttributes: Any? = null
     private var mappedChannel: AudioChannel? = null
     private val queue = LinkedBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
+    private val tail = PromptTail()
+    private val gapConcealer = if (isPrompt) PromptGapConcealer() else null
+    private val order = if (isPrompt) PromptOrder<AudioPacket>(10_000_000L, ::concealPromptGap, ::handle) else null
+    private val createdNs = System.nanoTime()
+    private var firstSignalMs = -1L
+    private var startedMs = -1L
+    private var blockedMs = 0L
+    private var observedPromptHead = -1
+    private var headUnchangedSince = 0L
+    private var headStallMs = 0L
+    private var writeTimeouts = 0
+    private var pendingAtEnd = 0L
+    private var finishReason = "cancelled"
+    fun finish() { tail.finish(System.nanoTime()) }
     @Volatile private var running = true
     @Volatile private var started = false
     private var codec: MediaCodec? = null
@@ -2292,17 +2420,37 @@ private class AudioRenderer(
                 AudioCodecKind.LPCM -> Unit
             }
             createTrack()
+            if (!running) return
             diagnosticStage = "focus"
             requestAudioFocus()
-            while (running) {
+            while (running && !tail.expired(System.nanoTime())) {
                 diagnosticStage = "packet"
-                queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)?.let(::handle)
+                val packet = queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)
+                if (!running) break
+                val missingBefore = order?.missing
+                if (packet != null) {
+                    val data = packet.rtp
+                    if (order == null || data.size < 12) handle(packet) else {
+                        val sequence = ((data[2].toInt() and 255) shl 8) or (data[3].toInt() and 255)
+                        order.offer(sequence, packet, System.nanoTime())
+                    }
+                }
+                order?.flush(System.nanoTime(), ending = tail.ending && queue.isEmpty())
+                if (order != null && order.missing != missingBefore) promptLoss?.note(System.nanoTime() / 1_000_000L)
                 // Output becomes ready asynchronously, including after the last packet of a burst.
                 // Waiting for the next UDP packet can strand decoded sound for hundreds of ms.
                 diagnosticStage = "decoder-output"
                 codec?.let(::drainCodec)
                 diagnosticStage = "buffer-maintenance"
                 maintainPlaybackBuffer()
+                if (tail.ending) {
+                    pendingAtEnd = track?.let { bufferProgress.queuedBytes(it.playbackHeadPosition) } ?: 0
+                    val now = System.nanoTime()
+                    if (tail.finished(now, queue.isEmpty(), pendingAtEnd)) {
+                        finishReason = if (tail.expired(now)) "deadline" else "drained"
+                        break
+                    }
+                }
                 diagnosticStage = "stats"
                 logStatsIfDue()
             }
@@ -2318,8 +2466,16 @@ private class AudioRenderer(
             if (running) reportFailure(error)
             throw error
         } finally {
+            if (isPrompt) runCatching {
+                if (running && tail.expired(System.nanoTime())) finishReason = "deadline"
+                report("Audio: prompt finish=$finishReason pendingBytes=$pendingAtEnd packetsLeft=${queue.size} " +
+                    "firstSignalMs=$firstSignalMs trackStartMs=$startedMs blockedMaxMs=$blockedMs " +
+                    "headStallMaxMs=$headStallMs writeTimeouts=$writeTimeouts " +
+                    "repaired=${order?.repaired} lateOrDuplicate=${order?.duplicates} missing=${order?.missing} " +
+                    "concealed=${gapConcealer?.concealedPackets ?: 0}")
+            }
             runCatching { logStatsIfDue(force = true) }
-            release()
+            try { release() } finally { onExit(this) }
         }
     }
 
@@ -2519,7 +2675,9 @@ private class AudioRenderer(
         var attributes: Any? = if (realSdkInt() >= 21) audioAttributesFor(selection, streamOverride) else null
         trackAttributes = attributes
         val plan = MediaAudioBuffer.plan(selection.channel == AudioChannel.MEDIA,
-            format.sampleRate, format.channels, minBuffer, mediaBufferMillis)
+            format.sampleRate, format.channels, minBuffer, mediaBufferMillis,
+            navigation = isPrompt && selection.channel == AudioChannel.NAVIGATION,
+            recentLoss = promptLoss?.active(System.nanoTime() / 1_000_000L) == true)
         bytesPerSecond = format.sampleRate * frameBytes
         val built: AudioTrack
         var routeLabel: String
@@ -2993,8 +3151,25 @@ private class AudioRenderer(
         }
     }
 
-    private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+    private fun concealPromptGap(missingPackets: Int) {
+        val concealer = gapConcealer ?: return
+        codec?.let(::drainCodec)
+        val concealed = concealer.conceal(missingPackets) { buffer, length ->
+            writePcm(buffer, 0, length, recordForConcealment = false)
+        }
+        promptLoss?.noteLoss(System.nanoTime() / 1_000_000L, missingPackets, concealed)
+    }
+
+    private fun writePcm(
+        data: ByteArray,
+        offset: Int = 0,
+        length: Int = data.size,
+        recordForConcealment: Boolean = true,
+    ) {
         if (length > 0) pcmReadyNs = System.nanoTime()
+        if (isPrompt && recordForConcealment && length > 0) {
+            gapConcealer?.recordFrame(data, offset, length)
+        }
         val track = track ?: return
         diagnosticStage = "track-write"
         if (!firstPcmLogged && length > 0) {
@@ -3014,7 +3189,8 @@ private class AudioRenderer(
             audioFocusCoordinator.beforeNavigationPcm(data, offset, length)
         }
         var written = 0
-        while (written < length && running) {
+        var blockedSince = 0L
+        while (written < length && running && (!isPrompt || !tail.expired(System.nanoTime()))) {
             val writeLength = if (playbackStarted) {
                 length - written
             } else {
@@ -3022,7 +3198,22 @@ private class AudioRenderer(
             }
             val writeStarted = System.nanoTime()
             diagnosticStage = "track-write"
-            val count = track.write(data, offset + written, writeLength, AudioTrack.WRITE_BLOCKING)
+            val count = track.write(data, offset + written, writeLength,
+                if (isPrompt) AudioTrack.WRITE_NON_BLOCKING else AudioTrack.WRITE_BLOCKING)
+            if (isPrompt && count == 0) {
+                zeroWritesThisWindow++
+                if (!playbackStarted && prebufferBytes > 0) startPlayback(track)
+                if (blockedSince == 0L) blockedSince = writeStarted
+                val waitMs = (System.nanoTime() - blockedSince) / 1_000_000
+                blockedMs = maxOf(blockedMs, waitMs)
+                if (waitMs >= 650) {
+                    writeTimeouts++
+                    break
+                }
+                Thread.sleep(4L)
+                continue
+            }
+            blockedSince = 0L
             if (count > 0 && !firstPcmWriteReported) {
                 firstPcmWriteReported = true
                 report("Audio: first PCM write audioType=${format.audioType} bytes=$count api=${Build.VERSION.SDK_INT}")
@@ -3046,6 +3237,9 @@ private class AudioRenderer(
             // a phone-side duck stuck at silence looks identical in the stats. Track
             // the window peak so the next report can tell silence from sound.
             pcmPeakThisWindow = maxOf(pcmPeakThisWindow, pcm16Peak(data, offset + written, count))
+            if (isPrompt && firstSignalMs < 0 && pcmPeakThisWindow > 0) {
+                firstSignalMs = (System.nanoTime() - createdNs) / 1_000_000L
+            }
             written += count
             // Keeps the focus lease alive only while audio is actually flowing.
             audioFocusCoordinator.onPcmRendered()
@@ -3081,8 +3275,10 @@ private class AudioRenderer(
         diagnosticStage = "track-play"
         underrunsAtPlaybackStart = track.compatUnderruns()
         try {
+            if (!running) return
             track.play()
             playbackStarted = true
+            if (isPrompt && startedMs < 0) startedMs = (System.nanoTime() - createdNs) / 1_000_000L
         } catch (error: IllegalStateException) {
             Log.w(TAG, "AudioTrack play failed state=${track.state}", error)
         }
@@ -3090,6 +3286,16 @@ private class AudioRenderer(
 
     private fun maintainPlaybackBuffer() {
         val track = track ?: return
+        if (isPrompt && playbackStarted) {
+            val now = System.nanoTime()
+            val head = track.playbackHeadPosition
+            if (head != observedPromptHead || bufferProgress.queuedBytes(head) == 0L) {
+                observedPromptHead = head
+                headUnchangedSince = now
+            } else if (headUnchangedSince != 0L) {
+                headStallMs = maxOf(headStallMs, (now - headUnchangedSince) / 1_000_000L)
+            }
+        }
         val shouldRefill = if (com.shilapi.xcertplay.shared.BuildConfig.MT3561_AUDIO_RECOVERY && realSdkInt() == 23) {
             bufferProgress.shouldRebufferApi23(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 queue.isEmpty(), track.playbackHeadPosition, System.nanoTime())
@@ -3115,7 +3321,8 @@ private class AudioRenderer(
         }
         // A short final burst may never reach the start threshold. Play it after a bounded wait.
         if (!playbackStarted && prebufferBytes > 0 && queue.isEmpty() &&
-            System.nanoTime() - lastPcmWriteNs >= BUFFER_TAIL_WAIT_NS) {
+            (tail.ending || System.nanoTime() - lastPcmWriteNs >=
+                (if (isPrompt) 50_000_000L else BUFFER_TAIL_WAIT_NS))) {
             startPlayback(track)
         }
     }

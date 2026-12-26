@@ -7,6 +7,7 @@ import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
+import com.shilapi.xcertplay.airplay.FirstFrameSubmission
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -112,6 +113,31 @@ class AndroidMediaSinkCodecDetachTest {
             ShadowMediaCodec.clearCodecs()
             Thread.setDefaultUncaughtExceptionHandler(previousHandler)
         }
+    }
+
+    @Test fun visibleMainOutputConfirmsOnceWithoutDiagnosticsAndParkingDoesNotCount() {
+        val surface = newSurface()
+        val sink = AndroidMediaSink(surface = null, videoPacingDelayMillis = 90)
+        sinks += sink
+        val confirmations = AtomicInteger()
+        val signal = FirstFrameSubmission { confirmations.incrementAndGet() }
+        sink.setSurface(110, surface)
+        sink.onVideoConfig(110, avcC)
+        sink.onVideoFrame(110, idr, 1L, System.nanoTime(), signal)
+        sink.onVideoFrame(110, idr, 16_666_668L, System.nanoTime(), signal)
+        assertTrue(barrier(sink))
+        assertEquals(1, confirmations.get())
+
+        assertTrue(sink.beginSurfaceDetach(surface, parkMain = true).await())
+        val replacement = FirstFrameSubmission { confirmations.incrementAndGet() }
+        sink.onVideoFrame(110, idr, 33_333_334L, System.nanoTime(), replacement)
+        assertTrue(barrier(sink))
+        assertEquals(1, confirmations.get())
+        sink.setSurface(110, newSurface())
+        assertTrue(barrier(sink))
+        sink.onVideoFrame(110, idr, 50_000_001L, System.nanoTime(), replacement)
+        assertTrue(barrier(sink))
+        assertEquals(2, confirmations.get())
     }
 
     @Test fun smoothVideoParksTheMainDecoderOnAConsumerDrainedOffTheMainThread() {
@@ -451,12 +477,16 @@ class AndroidMediaSinkCodecDetachTest {
     private fun configuredSink(surface: Surface): AndroidMediaSink {
         val sink = AndroidMediaSink(surface = null, videoPacingDelayMillis = 90)
         sinks += sink
+        val diagnostics = CopyOnWriteArrayList<String>()
+        sink.setVideoDiagnosticHandler(110) { diagnostics.add(it) }
         sink.setSurface(110, surface)
         sink.onVideoConfig(110, avcC)
         sink.onVideoFrame(110, idr, 1L, System.nanoTime())
         assertTrue(barrier(sink))
-        assertEquals(listOf<Surface?>(surface), codec.configuredSurfaces.toList())
+        assertEquals(diagnostics.joinToString(), listOf<Surface?>(surface), codec.configuredSurfaces.toList())
         assertNotNull(mediaCodecOf(mainDecoder(sink)))
+        assertEquals("H.264", sink.mainDecoderMode()?.format)
+        assertFalse(sink.mainDecoderMode()?.component.isNullOrBlank())
         return sink
     }
 

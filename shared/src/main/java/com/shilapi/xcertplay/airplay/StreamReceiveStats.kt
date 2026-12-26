@@ -4,6 +4,7 @@ package com.shilapi.xcertplay.airplay
 internal class StreamReceiveStats(
     private val label: String,
     private val report: (String) -> Unit,
+    private val shadow: RustShadow? = RustShadow.create(),
     private val nowNs: () -> Long = System::nanoTime,
 ) {
     private var windowStart = nowNs()
@@ -13,6 +14,10 @@ internal class StreamReceiveStats(
     private var bytes = 0L
     private var maxReadNs = 0L
     private var readsOver250Ms = 0
+    private val readIntervals = StringBuilder(120)
+    private var rtpStep = -1L
+    private var rtpStepSamples = 0
+    private var rtpStepChanges = 0
     private var seqGapAfterReadOver250Ms = 0
     private var seqMissingAfterReadOver250Ms = 0
     private var lastReceivedNs = 0L
@@ -41,13 +46,21 @@ internal class StreamReceiveStats(
         processingStart = nowNs()
         val readNs = processingStart - readStart
         maxReadNs = maxOf(maxReadNs, readNs)
-        if (readNs >= LONG_READ_NS) readsOver250Ms++
+        if (readNs >= LONG_READ_NS) {
+            if (readsOver250Ms < 4) {
+                if (readsOver250Ms != 0) readIntervals.append(',')
+                readIntervals.append(readStart / 1_000_000L).append('-').append(processingStart / 1_000_000L)
+            }
+            readsOver250Ms++
+        }
         if (lastReceivedNs != 0L) {
             maxInterArrivalNs = maxOf(maxInterArrivalNs, processingStart - lastReceivedNs)
         }
         lastReceivedNs = processingStart
         packets++
         bytes += size
+        val gapsBefore = forwardGapPackets
+        val lateBefore = lateOrDuplicate
         if (sequence != null) {
             val expected = nextSequence
             val delta = if (expected == null) 0 else (sequence - expected) and 0xffff
@@ -65,10 +78,19 @@ internal class StreamReceiveStats(
                         "receivedRtpTs=${timestamp?.toUnsignedLong() ?: "unknown"}"
                     lastSequenceGapAtMs = (processingStart - windowStart) / 1_000_000L
                 }
+                val previousTs = lastTimestamp
+                if (delta == 0 && previousTs != null && timestamp != null) {
+                    val step = (timestamp - previousTs).toUnsignedLong()
+                    if (rtpStepSamples > 0 && step != rtpStep) rtpStepChanges++
+                    rtpStep = step
+                    rtpStepSamples++
+                }
+                lastTimestamp = timestamp
                 nextSequence = (sequence + 1) and 0xffff
             } else lateOrDuplicate++
         }
-        if (timestamp != null) lastTimestamp = timestamp
+        shadow?.read(sequence ?: -1, readNs, nextSequence ?: -1, forwardGapPackets - gapsBefore,
+            lateOrDuplicate != lateBefore, readNs >= LONG_READ_NS)
     }
 
     /** One payload opened in [durationNs]; reported only for streams that call it. */
@@ -95,7 +117,13 @@ internal class StreamReceiveStats(
             "seqGapLast=[$lastSequenceGap] seqGapAtMs=$lastSequenceGapAtMs ended=$ended " +
             "windowMs=${(now - windowStart).coerceAtLeast(0) / 1_000_000} " +
             "readsOver250Ms=$readsOver250Ms seqGapAfterReadOver250Ms=$seqGapAfterReadOver250Ms " +
-            "seqMissingAfterReadOver250Ms=$seqMissingAfterReadOver250Ms" + decryptSummary()) }
+            "seqMissingAfterReadOver250Ms=$seqMissingAfterReadOver250Ms" +
+            (if (readsOver250Ms > 0) " readMonoMs=[$readIntervals]" else "") +
+            (if (rtpStepSamples > 0) " rtpStep=$rtpStep stepN=$rtpStepSamples stepChanges=$rtpStepChanges" else "") +
+            (shadow?.take() ?: "") + decryptSummary()) }
+        readIntervals.setLength(0)
+        rtpStepSamples = 0
+        rtpStepChanges = 0
         windowStart = now
         decryptSamples = 0
         decryptBytes = 0

@@ -18,14 +18,20 @@ internal class WirelessSilenceGuard {
             owner = session
             lastActivity = activity
             attempts = 0
-            nextCheck = now + 12_000
+            nextCheck = now + INITIAL_SILENCE_MS
         }
         if (now < nextCheck || attempts >= 3) return Action.WAIT
-        if (attempts == 2 && lastRestart?.let { now - it < 90_000 } == true) return Action.WAIT
+        if (attempts == 2 && lastRestart?.let { now - it < RESTART_COOLDOWN_MS } == true) return Action.WAIT
         attempts++
-        nextCheck = now + 4_000
+        nextCheck = now + PROBE_INTERVAL_MS
         if (attempts <= 2) return Action.PROBE
         lastRestart = now
         return Action.RESTART
+    }
+
+    internal companion object {
+        internal const val INITIAL_SILENCE_MS = 6_000L
+        internal const val PROBE_INTERVAL_MS = 2_500L
+        internal const val RESTART_COOLDOWN_MS = 90_000L
     }
 }

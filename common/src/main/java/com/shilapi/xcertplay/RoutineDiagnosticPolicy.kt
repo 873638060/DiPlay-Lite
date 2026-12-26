@@ -9,7 +9,7 @@ internal class RoutineDiagnosticPolicy {
     @Synchronized fun accept(message: String, nowMs: Long): Boolean {
         // Cadence is already aggregated every five seconds; keep normal and slow windows alike.
         if (message.startsWith("Cadence ") || message.startsWith("Video: Cadence ")) return true
-        if (message.contains('\n')) return true
+        if (message.contains(" readMonoMs=[") || message.contains('\n')) return true
         if (delay.findAll(message).any { (it.groupValues[1].toLongOrNull() ?: 0L) >= 500L }) return true
         if (message.startsWith("Video: video stats ") &&
             Regex("rx=([0-9.]+)fps").find(message)?.groupValues?.get(1)?.toDoubleOrNull()?.let { it > 0 } == true &&

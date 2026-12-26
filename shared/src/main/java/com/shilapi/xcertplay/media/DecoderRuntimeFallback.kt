@@ -1,14 +1,14 @@
 package com.shilapi.xcertplay.media
 
-/** Worker-confined: only repeated failures of low-latency decoding disable that mode. */
+/** Worker-confined: one failure ends an HEVC trial. Other tuning tolerates one transient error. */
 internal class DecoderRuntimeFallback {
     var disabled = false
         private set
     private var failures = 0
     fun onOutput() { failures = 0 }
-    fun onFailure(usingLowLatencyTuning: Boolean): Boolean {
+    fun onFailure(usingLowLatencyTuning: Boolean, experimental: Boolean = false): Boolean {
         if (!usingLowLatencyTuning || disabled) return false
-        if (++failures < 2) return false
+        if (!experimental && ++failures < 2) return false
         disabled = true
         return true
     }

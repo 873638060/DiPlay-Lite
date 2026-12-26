@@ -8,6 +8,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WirelessStartupDiagnosticsTest {
+    @Test fun broadcastsAreBoundedAndDrainedBetweenSamples() {
+        val times = PassiveWifiEvents.Times()
+        repeat(8) { times.add(it.toLong()) }
+        assertEquals("8[0,1,2,3,4,5]", times.take())
+        assertEquals("0[]", times.take())
+    }
+
+    @Test fun optedInSessionSamplesWithoutStartupWorkAndClosesReceiver() {
+        val sampled = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val diagnostics = WirelessStartupDiagnostics(
+            sample = { error("startup sampling after session activation") },
+            log = { if (it.contains("sta=unknown")) sampled.countDown() },
+            activeSample = { "sta=unknown" }, onWorkerExit = { released.countDown() },
+        )
+        diagnostics.sessionActive()
+        diagnostics.start()
+        try { assertTrue(sampled.await(2, TimeUnit.SECONDS)) } finally { diagnostics.close() }
+        assertTrue(released.await(2, TimeUnit.SECONDS))
+    }
+
     @Test fun observerExportsSummaryAndAllFourSnapshotLinesSeparately() {
         val sampled = CountDownLatch(4)
         val logs = java.util.concurrent.CopyOnWriteArrayList<String>()

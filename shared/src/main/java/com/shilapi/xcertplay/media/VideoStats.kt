@@ -88,6 +88,7 @@ internal class VideoStats(
         touchLatencySumNs = 0L
         maxTouchLatencyNs = 0L
         decodeSamples = 0
+        laterInputs.fill(0)
         late = 0
         lastDegenerateRecoveryNs = 0L
         lastRenderedNs = 0L
@@ -128,7 +129,9 @@ internal class VideoStats(
     @Synchronized fun onRecovery() { recoveries++ }
 
     /** Time from queueing a frame into the decoder to dequeueing its output. */
-    @Synchronized fun onDecodeLatency(ns: Long) {
+    private val laterInputs = IntArray(4)
+    @Synchronized fun onDecodeLatency(ns: Long, later: Int = -1) {
+        if (later >= 0) laterInputs[minOf(later, 3)]++
         if (decodeSamples < decodeMicros.size) decodeMicros[decodeSamples++] = (ns / 1000).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
@@ -163,7 +166,8 @@ internal class VideoStats(
         val sorted = decodeMicros.copyOf(decodeSamples).also { it.sort() }
         fun percentileMs(p: Int) = sorted[(decodeSamples - 1) * p / 100] / 1000
         val delay = if (pacingDelayNanos > 0) " delay=%dms".format(pacingDelayNanos / 1_000_000) else ""
-        return " decode p50=%dms p90=%dms late=%d".format(percentileMs(50), percentileMs(90), late) + delay
+        return " decode p50=%dms p90=%dms late=%d".format(percentileMs(50), percentileMs(90), late) + delay +
+            " laterInputs0_1_2_3plus=${laterInputs.joinToString("/")}"
     }
 
     @Synchronized fun logIfDue(): String? {
@@ -196,6 +200,7 @@ internal class VideoStats(
         windowStartNs = now
         received = 0; rendered = 0; recoveries = 0; bytes = 0; maxArrivalGapNs = 0
         touchSamples = 0; touchLatencySumNs = 0; maxTouchLatencyNs = 0
+        laterInputs.fill(0)
         decodeSamples = 0; late = 0; decodeQueueMaxNs = 0
         return line
     }

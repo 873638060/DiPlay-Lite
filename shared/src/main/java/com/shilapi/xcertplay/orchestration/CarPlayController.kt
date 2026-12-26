@@ -61,6 +61,7 @@ import com.shilapi.xcertplay.network.ExistingWifiManager
 import com.shilapi.xcertplay.network.WifiP2pGroupManager
 import com.shilapi.xcertplay.network.MdnsSniffer
 import com.shilapi.xcertplay.network.PhoneProbe
+import com.shilapi.xcertplay.network.LegacyWifiScanPause
 import com.shilapi.xcertplay.network.WifiScanPause
 import com.shilapi.xcertplay.network.WirelessHotspotInfo
 import com.shilapi.xcertplay.network.WirelessHotspotBackend
@@ -183,12 +184,14 @@ class CarPlayController(
     private val clearPairRecord: () -> Unit = {},
     private val locationProvider: Iap2LocationProvider? = null,
     private val vehicleStatusProvider: com.shilapi.xcertplay.transport.VehicleStatusProvider? = null,
+    private val observeLegacyWifi: Boolean = false,
 ) : Closeable {
     init {
         require(!config.locationReportingEnabled || locationProvider != null) {
             "A location provider is required when location reporting is enabled"
         }
         WifiScanPause.restoreIfNeeded(context.applicationContext)
+        LegacyWifiScanPause.restoreIfNeeded(context.applicationContext)
         BydNavigationOutputs.start(context.applicationContext)
         BydNavigationOutputs.setClusterStreamControl(::applyClusterUi)
     }
@@ -297,6 +300,7 @@ class CarPlayController(
 
     @Volatile private var hotspot: WirelessHotspotManager? = null
     @Volatile private var wifiScanPause: WifiScanPause? = null
+    @Volatile private var legacyWifiScanPause: LegacyWifiScanPause? = null
     @Volatile private var bonjour: CarPlayBonjour? = null
     private val wirelessResourceLock = Any()
     private val wirelessFailureReported = AtomicBoolean(false)
@@ -867,6 +871,8 @@ class CarPlayController(
                         closeBestEffort("wireless stack") { closeWirelessStack(service) }
                         closeBestEffort("Wi-Fi scan pause") { wifiScanPause?.close() }
                         wifiScanPause = null
+                        closeBestEffort("Legacy Wi-Fi scan pause") { legacyWifiScanPause?.close() }
+                        legacyWifiScanPause = null
                     } else {
                         closeBestEffort("CSM") { csm?.close() }
                         csm = null
@@ -1510,6 +1516,8 @@ class CarPlayController(
                             .apply { isDaemon = true; start() }
                     }
                 },
+                noActivityTimeoutMillis = WirelessStartupPolicy.FIRST_TCP_NO_ACTIVITY_MILLIS,
+                hasPeerActivity = { bonjour?.hasPeerDiscoveryActivity() == true },
                 log = { debugLog("wireless startup generation=$generation listener=${listenerIdentity.id} $it") },
             )
             firstTcpWatchdog = watchdog
@@ -1573,6 +1581,8 @@ class CarPlayController(
             )
             var startedBonjour: CarPlayBonjour? = null
             val receiveDiagnostics = WirelessReceiveDiagnostics(hotspotInfo.interfaceName)
+            val events = if (observeLegacyWifi && realSdkInt() == 23)
+                com.shilapi.xcertplay.network.PassiveWifiEvents(appContext) else null
             val diagnostics = WirelessStartupDiagnostics(
                 sample = {
                     "${WirelessInterfaceDiagnostics.snapshot(hotspotInfo.interfaceName)} " +
@@ -1581,6 +1591,14 @@ class CarPlayController(
                         receiveDiagnostics.snapshot()
                 },
                 log = { message -> if (!isStaleWirelessRun(generation)) debugLog(message) },
+                activeSample = events?.let { observer ->
+                    {
+                        "backend=${hotspotInfo.backend.label} initialBand=${hotspotInfo.bandLabel} " +
+                            "initialChannel=${hotspotInfo.channel} channelControl=system " +
+                            observer.sample() + "\n" + receiveDiagnostics.snapshot()
+                    }
+                },
+                onWorkerExit = { events?.close() },
             )
             wirelessDiagnostics = diagnostics
             onStatus(
@@ -2201,7 +2219,7 @@ class CarPlayController(
                 wirelessDiagnostic("AirPlay session active; Bluetooth bootstrap retained until tunnel handoff")
                 wirelessDiagnostics?.let {
                     it.sessionActive()
-                    it.close()
+                    if (!it.observesSession) it.close()
                 }
                 wirelessConnectionProof.activate(generation, session)
                 // Keep wirelessActiveReported false until maybeCompleteWirelessHandoff() closes
@@ -3748,8 +3766,12 @@ class CarPlayController(
 
     // Kept across reconnects within this controller: resuming between attempts would start a scan.
     private fun pauseWifiScans(backend: WirelessHotspotBackend) = synchronized(this) {
-        if (closed || !WifiScanPause.eligible(backend)) return@synchronized
-        (wifiScanPause ?: WifiScanPause(appContext, ::debugLog).also { wifiScanPause = it }).pause()
+        if (closed) return@synchronized
+        if (WifiScanPause.eligible(backend)) {
+            (wifiScanPause ?: WifiScanPause(appContext, ::debugLog).also { wifiScanPause = it }).pause()
+        } else if (LegacyWifiScanPause.eligible(backend)) {
+            (legacyWifiScanPause ?: LegacyWifiScanPause(appContext, ::debugLog).also { legacyWifiScanPause = it }).pause()
+        }
     }
 
     private fun selectWirelessBluetoothDevice(adapter: BluetoothAdapter): BluetoothDevice {

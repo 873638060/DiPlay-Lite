@@ -21,4 +21,15 @@
     <string name="settings_video_readout_description">يعرض الدقة ومعدلي إطارات المصدر والإخراج ومتوسط زمن المعالجة داخل التطبيق أثناء استخدام CarPlay.</string>
     <string name="video_readout_rates">المصدر / الإخراج  %1$s / %2$s FPS</string>
     <string name="video_readout_delays">زمن فك الترميز / العرض  %1$s / %2$s ms</string>
+    <string name="settings_mt3561_direct_preset">تطبيق إعدادات MT3561 لزمن استجابة منخفض</string>
+    <string name="settings_mt3561_direct_hint">عند الاتصال التالي يُستخدم H.264 بالدقة الأصلية و30 إطارًا في الثانية وعرض SurfaceView المباشر دون تحسين التحجيم أو توليد الإطارات. جمع FSR وتوليد الإطارات قد يخفض معدل الإطارات. تتوقف المؤثرات عند زيادة الحمل.</string>
+    <string name="settings_mt3561_hevc_trial">طلب زمن استجابة منخفض لـ MTK H.265 (تجريبي)</string>
+    <string name="settings_mt3561_hevc_hint">فعّل إرسال H.265 وأعد الاتصال للتطبيق. قد يتجاهل المفكك الطلب. يعود الوضع العادي عند فشل الإعداد أو التوقف المستمر. عند تشوه الصورة عطّل الخيار وأعد الاتصال.</string>
+    <string name="settings_legacy_p2p_auto">يختار النظام قناة Wi-Fi Direct تلقائيًا.</string>
+    <string name="settings_mt3561_hotspot_permission">السماح بتعديل إعدادات النظام</string>
+    <string name="settings_mt3561_hotspot_hint">محاولة تشغيل نقطة اتصال السيارة المحفوظة عند الاتصال التالي. قد ينقطع اتصال Wi-Fi ويلزم السماح بتغيير إعدادات النظام. اترك الخيار مغلقًا للتشغيل اليدوي.</string>
+    <string name="video_ll_request">طلب LL %1$s</string>
+    <string name="video_ll_standard">عادي</string>
+    <string name="video_ll_config">تعذر الإعداد</string>
+    <string name="video_ll_runtime">تعذر التشغيل</string>
 </resources>

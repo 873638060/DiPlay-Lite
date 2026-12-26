@@ -14,6 +14,8 @@ internal class WirelessStartupDiagnostics(
     private val log: (String) -> Unit,
     private val intervalMillis: Long = 10_000,
     private val nowNs: () -> Long = System::nanoTime,
+    private val activeSample: (() -> String)? = null,
+    private val onWorkerExit: () -> Unit = {},
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private val startedNanos = nowNs()
@@ -21,7 +23,8 @@ internal class WirelessStartupDiagnostics(
     private var wifiConfigs = 0
     private var startRequests = 0
     private var tcpAccepted = 0
-    private var sessionActive = false
+    @Volatile private var sessionActive = false
+    val observesSession get() = activeSample != null
     private var firstStartRequestNs: Long? = null
     private var firstTcpAfterStartMs: Long? = null
     @Volatile private var lastSnapshot = ""
@@ -73,17 +76,20 @@ internal class WirelessStartupDiagnostics(
     private fun observe() {
         try {
             while (!closed.get()) {
-                val snapshot = try { sample() } catch (error: Exception) {
+                val live = if (sessionActive) activeSample else null
+                val snapshot = try { (live ?: sample)() } catch (error: Exception) {
                     "sampling=unavailable failureClass=${error.javaClass.simpleName}"
                 }
                 if (closed.get()) return
                 lastSnapshot = snapshot
-                emit(summary())
+                if (live == null) emit(summary())
                 emitSnapshot(snapshot)
-                Thread.sleep(intervalMillis)
+                Thread.sleep(if (live == null) intervalMillis else 5_000L)
             }
         } catch (_: InterruptedException) {
             // Teardown interrupts sleep or an in-flight Android callback wait.
+        } finally {
+            runCatching { onWorkerExit() }
         }
     }
 

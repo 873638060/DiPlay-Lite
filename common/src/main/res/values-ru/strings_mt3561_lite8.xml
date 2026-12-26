@@ -21,4 +21,15 @@
     <string name="settings_video_readout_description">Показывает разрешение, частоту кадров на входе и выходе и средние задержки обработки в CarPlay.</string>
     <string name="video_readout_rates">Вход / Выход  %1$s / %2$s кадр/с</string>
     <string name="video_readout_delays">Задержка декодирования / отрисовки  %1$s / %2$s мс</string>
+    <string name="settings_mt3561_direct_preset">Применить профиль MT3561 с малой задержкой</string>
+    <string name="settings_mt3561_direct_hint">При следующем подключении будут включены H.264, исходное разрешение, 30 FPS и прямой SurfaceView без масштабирования и генерации кадров. FSR вместе с генерацией может снизить FPS. При перегрузке эффекты отключаются.</string>
+    <string name="settings_mt3561_hevc_trial">Запрос малой задержки MTK H.265 (экспериментально)</string>
+    <string name="settings_mt3561_hevc_hint">Включите передачу H.265 и подключитесь заново. Декодер может проигнорировать запрос. При ошибке настройки или зависании вернётся обычный режим. При искажениях отключите и переподключитесь.</string>
+    <string name="settings_legacy_p2p_auto">Система сама выбирает канал Wi-Fi Direct.</string>
+    <string name="settings_mt3561_hotspot_permission">Разрешить изменение системных настроек</string>
+    <string name="settings_mt3561_hotspot_hint">При следующем подключении попытаться запустить сохранённую точку доступа машины. Wi-Fi может отключиться. Нужно разрешение на изменение настроек системы. Для ручного запуска оставьте выключенным.</string>
+    <string name="video_ll_request">Запрос LL %1$s</string>
+    <string name="video_ll_standard">Обычный</string>
+    <string name="video_ll_config">Сбой запуска</string>
+    <string name="video_ll_runtime">Сбой работы</string>
 </resources>

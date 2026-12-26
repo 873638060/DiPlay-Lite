@@ -14,9 +14,18 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Identity of one CarPlay audio stream: the stream type plus its CarPlay audio type. */
 data class AudioStreamId(val type: Int, val audioType: String, val session: AirPlaySession? = null)
+
+/** One signal per main screen SETUP, shared by its frames across decoder and surface changes. */
+class FirstFrameSubmission(onSubmitted: () -> Unit) {
+    private val pending = AtomicReference<(() -> Unit)?>(onSubmitted)
+
+    fun submitted() { pending.getAndSet(null)?.invoke() }
+    internal val isPending: Boolean get() = pending.get() != null
+}
 
 /** Rendering seam for the decrypted CarPlay media streams. */
 interface MediaSink {
@@ -26,6 +35,11 @@ interface MediaSink {
     /** A frame with the iPhone's frame time and its arrival time (System.nanoTime); see [ScreenStream.Listener]. */
     fun onVideoFrame(type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long) =
         onVideoFrame(type, naluBytes)
+    /** Only the primary output may acknowledge [firstSubmission], after a successful visible submit. */
+    fun onVideoFrame(
+        type: Int, naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long,
+        firstSubmission: FirstFrameSubmission?,
+    ) = onVideoFrame(type, naluBytes, senderNanos, arrivalNanos)
     /** A received frame was dropped upstream of the sink, breaking the video reference chain. */
     fun onVideoFrameDropped(type: Int) {}
     fun setVideoRecoveryHandler(type: Int, handler: () -> Unit) {}
@@ -34,6 +48,8 @@ interface MediaSink {
     fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {}
     fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {}
     fun onAudioStopped(id: AudioStreamId) {}
+    fun onAudioFinished(id: AudioStreamId) = onAudioStopped(id)
+    fun cancelPromptTail(session: AirPlaySession) {}
     fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {}
     fun onMicrophoneStopped(id: AudioStreamId) {}
     fun onIapMessage(bytes: ByteArray) {}
@@ -100,6 +116,7 @@ class CarPlayMediaEngine(
      */
     private val pendingScreenReaps = ConcurrentHashMap<AirPlaySession, ScheduledFuture<*>>()
     private val screenReapLock = Any()
+    @Volatile private var mainSubmissionOwner: Any? = null
     private val screenReapTokens = mutableMapOf<AirPlaySession, Any>()
     /** Issues #327/#350: sessions that already used their video-only recovery attempt. */
     private val videoRecoveryAttempted = Collections.synchronizedSet(mutableSetOf<AirPlaySession>())
@@ -148,10 +165,13 @@ class CarPlayMediaEngine(
             key, session::logDebug, session.localAddress, streamType = type,
             trackTouches = type == STREAM_TYPE_MAIN_SCREEN,
         )
-        sink.setVideoDiagnosticHandler(type) {
-            if (it == "first frame submitted" || it == "first frame rendered") session.videoFrameRendered()
-            session.logDebug("Video: $it")
-        }
+        // The sink is shared even while two control sessions overlap. Never credit an old output
+        // to a newer SETUP, including when both streams reuse the same decoder.
+        val owner = Any()
+        val firstSubmission = if (type == STREAM_TYPE_MAIN_SCREEN) FirstFrameSubmission {
+            if (mainSubmissionOwner === owner && streams[streamKey] === screen) session.videoFrameSubmitted()
+        } else null
+        sink.setVideoDiagnosticHandler(type) { session.logDebug("Video: $it") }
         sink.setVideoRecoveryHandler(type) {
             if (!session.isClosed && (streams[streamKey] === screen || streams[streamKey] == null)) {
                 // The cluster asks for a keyframe of its own screen; the plain command is the main screen's.
@@ -179,7 +199,7 @@ class CarPlayMediaEngine(
                 }
                 override fun onFrame(naluBytes: ByteArray, senderNanos: Long, arrivalNanos: Long) {
                     if (streams[streamKey] !== screen) return
-                    sink.onVideoFrame(type, naluBytes, senderNanos, arrivalNanos)
+                    sink.onVideoFrame(type, naluBytes, senderNanos, arrivalNanos, firstSubmission?.takeIf { it.isPending })
                 }
 
                 override fun onClosed(cause: Throwable?) {
@@ -198,7 +218,10 @@ class CarPlayMediaEngine(
             },
         )
         val previous = synchronized(screenReapLock) {
-            if (type == STREAM_TYPE_MAIN_SCREEN) cancelScreenReap(session)
+            if (type == STREAM_TYPE_MAIN_SCREEN) {
+                cancelScreenReap(session)
+                mainSubmissionOwner = owner
+            }
             streams.put(streamKey, screen).also { sink.onScreenStreamActive(type, true) }
         }
         previous?.close()
@@ -586,7 +609,11 @@ class CarPlayMediaEngine(
         return linkedMapOf("streams" to streams)
     }
 
-    override fun onTeardown(session: AirPlaySession, type: Int) {
+    override fun onTeardown(session: AirPlaySession, type: Int) = teardown(session, type, finish = false)
+    override fun onSingleStreamTeardown(session: AirPlaySession, type: Int) = teardown(session, type, finish = true)
+    override fun cancelPromptTail(session: AirPlaySession) = sink.cancelPromptTail(session)
+
+    private fun teardown(session: AirPlaySession, type: Int, finish: Boolean) {
         if (type == STREAM_TYPE_DATA) clearPendingIapTunnel(session)
         if (type == BufferedAudioStream.STREAM_TYPE) {
             retireBuffered(session)
@@ -602,12 +629,15 @@ class CarPlayMediaEngine(
             audioCaptures.remove(key)?.close()
             // BufferedAudioStream owns serialized sink cleanup; stopping it first from here
             // could interleave with its in-flight delivery and recreate a stale renderer.
-            if (hadAudio) sink.onAudioStopped(streamId)
+            if (hadAudio) {
+                if (finish) sink.onAudioFinished(streamId) else sink.onAudioStopped(streamId)
+            }
         }
         if (isScreenStreamType(type)) sink.onScreenStreamActive(type, false)
     }
 
     override fun onSessionClosed(session: AirPlaySession) {
+        sink.cancelPromptTail(session)
         cancelScreenReap(session)
         clearPendingIapTunnel(session)
         retireBuffered(session)

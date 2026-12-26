@@ -1,0 +1,35 @@
+// Source builds stay Kotlin-only unless the Rust comparison is explicitly requested.
+def shadow = providers.gradleProperty('diplayRustShadow').getOrElse('false').toBoolean()
+android.defaultConfig.buildConfigField 'boolean', 'RUST_SHADOW', shadow.toString()
+def testLibrary = providers.environmentVariable('DIPLAY_RUST_TEST_LIBRARY').orNull
+if (testLibrary) {
+    // Keep this off java.library.path. Robolectric sandboxes use separate class loaders
+    // and would otherwise claim the host library before the JNI comparison tests.
+    tasks.withType(Test).configureEach {
+        systemProperty 'diplay.rustTestLibrary', testLibrary
+        inputs.file(testLibrary)
+    }
+}
+if (!shadow) return
+
+def generated = layout.buildDirectory.dir('generated/rustJni')
+def runtimeNdk = android.ndkPath ?: new File(androidComponents.sdkComponents.sdkDirectory.get().asFile,
+    "ndk/${android.ndkVersion}").absolutePath
+def pythonExe = providers.environmentVariable('DIPLAY_PYTHON').getOrElse(
+    System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3')
+def compileRust = tasks.register('buildDiPlayRust', Exec) {
+    workingDir rootProject.file('rust')
+    commandLine pythonExe, 'build_android.py', runtimeNdk, generated.get().asFile.absolutePath
+    // Cargo checks its own target/compiler fingerprints on every invocation.
+    outputs.dir(generated)
+    outputs.upToDateWhen { false }
+    environment = environment.findAll { key, value ->
+        !key.startsWith('ANDROID_KEY') && !key.startsWith('DIPLAY_AUTH') && !key.contains('SIGNING_PASSWORD')
+    }
+}
+android.sourceSets.main.jniLibs.srcDir(generated.get().asFile)
+tasks.configureEach { task ->
+    if (task.name == 'preBuild' || (task.name.startsWith('merge') && task.name.endsWith('JniLibFolders'))) {
+        task.dependsOn(compileRust)
+    }
+}

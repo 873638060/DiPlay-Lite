@@ -133,6 +133,58 @@ class FirstTcpWatchdogTest {
         assertEquals(0, failures)
     }
 
+    @Test fun noActivityTimeoutFiresEarlyWhenPeerShowsNoDiscoveryActivity() {
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        val watch = FirstTcpWatchdog(
+            listener = identity,
+            schedule = { delay, action ->
+                scheduled.add((now + delay) to action)
+                val cancel: () -> Unit = {}
+                cancel
+            },
+            onTimeout = { failures++ },
+            nowNanos = { now * 1_000_000 },
+            timeoutMillis = 30_000L,
+            noActivityTimeoutMillis = 12_000L,
+            hasPeerActivity = { false },
+        )
+        watch.startSessionSent(0)
+        assertEquals(listOf(30_000L, 12_000L), scheduled.map { it.first })
+        now = 12_000L
+        scheduled[1].second()
+        assertEquals(1, failures)
+        assertTrue(watch.terminated)
+        now = 30_000L
+        scheduled[0].second()
+        assertEquals(1, failures)
+    }
+
+    @Test fun noActivityCheckWaitsFullTimeoutWhenPeerDiscoveryIsActive() {
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        val watch = FirstTcpWatchdog(
+            listener = identity,
+            schedule = { delay, action ->
+                scheduled.add((now + delay) to action)
+                val cancel: () -> Unit = {}
+                cancel
+            },
+            onTimeout = { failures++ },
+            nowNanos = { now * 1_000_000 },
+            timeoutMillis = 30_000L,
+            noActivityTimeoutMillis = 12_000L,
+            hasPeerActivity = { true },
+        )
+        watch.startSessionSent(0)
+        now = 12_000L
+        scheduled[1].second()
+        assertEquals(0, failures)
+        assertFalse(watch.terminated)
+        now = 30_000L
+        scheduled[0].second()
+        assertEquals(1, failures)
+        assertTrue(watch.terminated)
+    }
+
     @Test fun concurrentAcceptAndTimeoutHaveExactlyOneOutcome() {
         repeat(50) {
             lateinit var expire: () -> Unit

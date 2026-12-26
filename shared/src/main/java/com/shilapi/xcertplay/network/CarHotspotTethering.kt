@@ -39,10 +39,18 @@ object CarHotspotTethering {
         timeoutMillis: Long = WirelessStartupPolicy.HOTSPOT_READY_MILLIS,
         log: (String) -> Unit,
     ): Result {
-        disableWifiBeforeHotspot(context, log)
+        val legacyDirect = com.shilapi.xcertplay.NavigationMusicProfile.enabled &&
+            realSdkInt() == 23 && Build.HARDWARE.equals("mt3561", ignoreCase = true)
+        if (!legacyDirect) disableWifiBeforeHotspot(context, log)
         val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
         val observedAdbState = AtomicReference<Boolean?>()
-        val startReflection: (ResultReceiver) -> Unit = { receiver ->
+        val startReflection: (ResultReceiver) -> Unit = start@ { receiver ->
+            if (legacyDirect) {
+                // Under startupLock, after checking AP state, cancellation and WRITE_SETTINGS.
+                // Let the ROM handle STA coexistence. Never turn Wi-Fi off on a failed attempt.
+                startWifiApFallback(context, receiver, useSaved = true)
+                return@start
+            }
             if (realSdkInt() >= 37) throw NoSuchMethodException("Hidden tethering service is unavailable on API 37+")
             val conn = if (realSdkInt() >= Build.VERSION_CODES.M) {
                 context.getSystemService(ConnectivityManager::class.java)
@@ -90,7 +98,7 @@ object CarHotspotTethering {
             isCancelled,
             { permitted(context) },
             stateWithAdbObservation({ CarHotspotStatus.isEnabled(context) }, observedAdbState),
-            startFallback = startAdb,
+            startFallback = if (legacyDirect) null else startAdb,
             start = startReflection,
         ).also { log("car hotspot auto-enable: ${it.diagnostic}") }
     }
@@ -101,18 +109,22 @@ object CarHotspotTethering {
      * hotspot configuration the user already saved in system settings, so
      * no SSID/password handling is needed here.
      */
-    private fun startWifiApFallback(context: Context, receiver: ResultReceiver) {
+    private fun startWifiApFallback(context: Context, receiver: ResultReceiver, useSaved: Boolean = false) {
         val wifi = if (realSdkInt() >= Build.VERSION_CODES.M) {
             context.getSystemService(android.net.wifi.WifiManager::class.java)
         } else {
             @Suppress("DEPRECATION")
             context.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
         } ?: throw NoSuchMethodException("WifiManager unavailable")
+        val saved = if (useSaved) runCatching {
+            android.net.wifi.WifiManager::class.java.getMethod("getWifiApConfiguration").invoke(wifi)
+                as? android.net.wifi.WifiConfiguration
+        }.getOrNull()?.takeUnless { it.preSharedKey == "*" } else null
         val ok = android.net.wifi.WifiManager::class.java.getMethod(
             "setWifiApEnabled",
             android.net.wifi.WifiConfiguration::class.java,
             Boolean::class.javaPrimitiveType,
-        ).invoke(wifi, null, true) as? Boolean ?: false
+        ).invoke(wifi, saved, true) as? Boolean ?: false
         if (!ok) throw NoSuchMethodException("setWifiApEnabled returned false")
         // 0 = no error; the caller polls isEnabled() until the AP comes up.
         receiver.send(0, null)

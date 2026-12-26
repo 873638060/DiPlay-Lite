@@ -31,7 +31,9 @@ android {
     // Keep the verified upstream compiler; this build targets Android 6 / API 23.
     ndkVersion = '25.2.9519653'
     def localNdk = providers.environmentVariable('DIPLAY_NDK_PATH').orNull
+    def bundledNdk = rootProject.file('../../tools/android-ndk-r25c')
     if (localNdk) ndkPath = file(localNdk).absolutePath
+    else if (bundledNdk.isDirectory()) ndkPath = bundledNdk.absolutePath
     externalNativeBuild {
         ndkBuild {
             path = file('src/main/jni/Android.mk')
@@ -46,6 +48,8 @@ android {
         disable 'UnsafeIntentLaunch'
     }
 }
+apply from: rootProject.file('rust/android.gradle')
+
 dependencies {
     coreLibraryDesugaring libs.desugar.jdk.libs
     implementation 'androidx.annotation:annotation:1.7.1'

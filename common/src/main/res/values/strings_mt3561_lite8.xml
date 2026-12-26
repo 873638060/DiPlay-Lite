@@ -22,4 +22,15 @@
     <string name="video_readout_rates">Source / Output  %1$s / %2$s FPS</string>
     <string name="video_readout_delays">Decode / Render delay  %1$s / %2$s ms</string>
     <string name="video_readout_value" translatable="false">%1$d×%2$d\n%3$s\n%4$s</string>
+    <string name="settings_mt3561_direct_preset">Apply MT3561 low-latency preset</string>
+    <string name="settings_mt3561_direct_hint">Next connection uses H.264, native resolution, 30 FPS and direct SurfaceView with scaling and frame generation off. Using FSR and frame generation together may reduce FPS. Effects pause under load.</string>
+    <string name="settings_mt3561_hevc_trial">MTK H.265 low-latency request (experimental)</string>
+    <string name="settings_mt3561_hevc_hint">Requires H.265 transport. Reconnect to apply. The decoder may ignore the request. Setup failure or a sustained stall restores normal decoding. Disable and reconnect if the picture breaks up.</string>
+    <string name="settings_legacy_p2p_auto">On this system the head unit selects the Wi-Fi Direct channel automatically.</string>
+    <string name="settings_mt3561_hotspot_permission">Allow changes to system settings</string>
+    <string name="settings_mt3561_hotspot_hint">Try to start the saved car hotspot on the next connection. This may disconnect Wi-Fi and requires permission to change system settings. Leave off to start the hotspot manually.</string>
+    <string name="video_ll_request">LL request %1$s</string>
+    <string name="video_ll_standard">Standard</string>
+    <string name="video_ll_config">Setup fallback</string>
+    <string name="video_ll_runtime">Runtime fallback</string>
 </resources>

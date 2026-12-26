@@ -732,4 +732,9 @@
     <string name="settings_frame_generation">Генерація кадрів ×2 (експериментально)</string>
     <string name="settings_frame_generation_description">Створює проміжний кадр для кожної пари. При вхідних 60 кадр/с цільова частота виведення становить 120 кадр/с. Застосовується під час наступного підключення CarPlay.</string>
     <string name="settings_frame_generation_fallback">Генерація кадрів недоступна. Використовується прямий вивід відео.</string>
+    <string name="home_wifi_scan_advisory">В Android 6 фоновий пошук мереж Wi-Fi може переривати голосові підказки в режимі Wi-Fi Direct. На стоянці спробуйте режим точки доступу автомобіля й порівняйте звучання.</string>
+    <string name="home_open_wifi_settings">Відкрити налаштування Wi-Fi</string>
+    <string name="home_mt3561_preset_active">Профіль низької затримки MT3561 активний</string>
+    <string name="home_mt3561_preset_apply">Застосувати профіль низької затримки MT3561</string>
+    <string name="video_readout_nav_health">Втрати нав. %1$d · заповн. %2$d</string>
 </resources>

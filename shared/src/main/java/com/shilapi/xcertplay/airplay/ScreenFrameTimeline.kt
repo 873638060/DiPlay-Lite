@@ -3,7 +3,11 @@ package com.shilapi.xcertplay.airplay
 import com.shilapi.xcertplay.media.CadenceWindow
 
 /** Receiver-thread intervals only: never subtract absolute phone and host clocks. */
-internal class ScreenFrameTimeline(private val report: (String) -> Unit, private val stream: Int = 0) {
+internal class ScreenFrameTimeline(
+    private val report: (String) -> Unit,
+    private val stream: Int = 0,
+    private val shadow: RustShadow? = RustShadow.create(),
+) {
     private val sourceIntervals = CadenceWindow()
     private val arrivalIntervals = CadenceWindow()
     private val excessIntervals = CadenceWindow()
@@ -76,6 +80,8 @@ internal class ScreenFrameTimeline(private val report: (String) -> Unit, private
                 hasTouchIntervals = true
             }
             val excess = hostGap - sourceGap
+            shadow?.frame(source, sourceNs, arrival, arrivalNs,
+                if (sourceGap > 0 && excess >= 50_000_000L) excess else 0L)
             val saveSource = sourceGap >= 100_000_000L && sourceGap > sourceMax
             val saveExcess = sourceGap > 0 && excess >= 50_000_000L && excess > excessMax
             if (saveSource || saveExcess || saveTouch) {
@@ -100,7 +106,8 @@ internal class ScreenFrameTimeline(private val report: (String) -> Unit, private
         if (window == 0L) window = arrivalNs
         if (arrivalNs - window >= 5_000_000_000L) {
             report("Video timeline stats samples=$samples arrivalMaxMs=${arrivalMax / 1_000_000} " +
-                "sourceMaxMs=${sourceMax / 1_000_000} intervalExcessMaxMs=${excessMax / 1_000_000}")
+                "sourceMaxMs=${sourceMax / 1_000_000} intervalExcessMaxMs=${excessMax / 1_000_000}" +
+                (shadow?.take() ?: ""))
             val prefix = "Cadence stream=$stream t0Ms=${window / 1_000_000} t1Ms=${arrivalNs / 1_000_000}"
             report("$prefix stage=sourceGap ${sourceIntervals.take()}")
             report("$prefix stage=arrivalGap ${arrivalIntervals.take()}")

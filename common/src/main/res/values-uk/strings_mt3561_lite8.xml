@@ -21,4 +21,15 @@
     <string name="settings_video_readout_description">Показує роздільну здатність, вхідну й вихідну частоту кадрів і середні затримки обробки в CarPlay.</string>
     <string name="video_readout_rates">Вхід / Вихід  %1$s / %2$s кадр/с</string>
     <string name="video_readout_delays">Затримка декодування / візуалізації  %1$s / %2$s мс</string>
+    <string name="settings_mt3561_direct_preset">Застосувати профіль MT3561 з малою затримкою</string>
+    <string name="settings_mt3561_direct_hint">При наступному підключенні буде використано H.264, рідну роздільність, 30 FPS і прямий SurfaceView без масштабування та генерації кадрів. FSR з генерацією може знизити FPS. При перевантаженні ефекти вимикаються.</string>
+    <string name="settings_mt3561_hevc_trial">Запит малої затримки MTK H.265 (експериментально)</string>
+    <string name="settings_mt3561_hevc_hint">Увімкніть передачу H.265 і підключіться знову. Декодер може ігнорувати запит. При помилці налаштування чи зависанні повернеться звичайний режим. При спотвореннях вимкніть і підключіться знову.</string>
+    <string name="settings_legacy_p2p_auto">Система автоматично вибирає канал Wi-Fi Direct.</string>
+    <string name="settings_mt3561_hotspot_permission">Дозволити зміну системних налаштувань</string>
+    <string name="settings_mt3561_hotspot_hint">При наступному підключенні спробувати запустити збережену точку доступу авто. Wi-Fi може відключитися. Потрібен дозвіл на зміну системних налаштувань. Для ручного запуску залиште вимкненим.</string>
+    <string name="video_ll_request">Запит LL %1$s</string>
+    <string name="video_ll_standard">Звичайний</string>
+    <string name="video_ll_config">Збій запуску</string>
+    <string name="video_ll_runtime">Збій роботи</string>
 </resources>

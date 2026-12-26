@@ -184,11 +184,29 @@ class AudioStream(
 
     private fun runControl(socket: DatagramSocket) {
         val buffer = ByteArray(DATAGRAM_BYTES)
-        while (!closed.get()) {
-            try {
-                socket.receive(DatagramPacket(buffer, buffer.size))
-            } catch (_: Exception) {
-                if (closed.get()) return
+        val packet = DatagramPacket(buffer, buffer.size)
+        var received = 0
+        val typeCounts = linkedMapOf<Int, Int>()
+        try {
+            while (!closed.get()) {
+                packet.length = buffer.size
+                try {
+                    socket.receive(packet)
+                    received++
+                    if (packet.length >= 2) {
+                        val pt = buffer[1].toInt() and 0xff
+                        typeCounts[pt] = (typeCounts[pt] ?: 0) + 1
+                    }
+                } catch (_: Exception) {
+                    if (closed.get()) return
+                }
+            }
+        } finally {
+            if (received > 0) {
+                val summary = typeCounts.entries.joinToString(",") { (pt, count) ->
+                    "0x%02x:%d".format(pt, count)
+                }
+                onDiagnostic("Audio RTCP summary type=$streamType packets=$received types=[$summary]")
             }
         }
     }

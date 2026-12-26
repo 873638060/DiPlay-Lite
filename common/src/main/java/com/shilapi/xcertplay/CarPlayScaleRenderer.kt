@@ -46,6 +46,21 @@ internal class CarPlayScaleRenderer(
     private var texture: SurfaceTexture? = null
     private var input: Surface? = null
     private var videoTexture = 0
+    private val adaptive = AirPlayPersistence.isMt3561()
+    @Suppress("DEPRECATION")
+    private val refreshHz = if (adaptive) runCatching {
+        (context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.refreshRate
+    }.getOrDefault(0f) else 0f
+    private val budget = OriginalFrameBudget(frameGeneration, mode != CarPlayVideoScaling.OFF)
+    private val updateTimes = StageTimings()
+    private val swapTimes = StageTimings()
+    private var blockedSwaps = 0
+    private var lateOriginals = 0
+    private var lastDecoder: VideoOutputSnapshot? = null
+    private var lastOriginals = 0L
+    private var lastDragCount = 0L
+    private var windowSummary = ""
+    private var linearPass: ProgramHandles? = null
     private var firstPass: ProgramHandles? = null
     private var secondPass: ProgramHandles? = null
     private var nativeRcasPass: ProgramHandles? = null
@@ -90,14 +105,44 @@ internal class CarPlayScaleRenderer(
             originalFrameSamples, originalFrameDelayNs)
     }
 
-    fun frameGenerationSummary(): String? = if (frameGeneration) synchronized(presentationLock) {
+    fun route(): String {
+        val level = budget.mode
+        if ((adaptive && prioritizingOriginal()) || level == OriginalFrameBudget.Mode.LINEAR) return "GL Linear"
+        val scaling = if (mode == CarPlayVideoScaling.OFF) "Linear" else mode.name
+        return "GL $scaling" + if (frameGeneration && level == OriginalFrameBudget.Mode.FULL) " + 2×" else ""
+    }
+
+    fun sampleLoad(nowMs: Long, decoder: VideoOutputSnapshot?, active: Boolean, log: Boolean) {
+        if (!adaptive && !log) return
+        synchronized(presentationLock) {
+            val previous = lastDecoder
+            val valid = active && previous != null && decoder != null &&
+                previous.formatEpochNanos == decoder.formatEpochNanos &&
+                decoder.sampledAtNanos - previous.sampledAtNanos in 1_000_000_000L..3_500_000_000L
+            val decoded = if (valid) decoder!!.submittedFrames - previous!!.submittedFrames else 0L
+            val originals = originalFrameSamples - lastOriginals
+            val before = budget.mode
+            if (adaptive) budget.sample(nowMs, valid, decoded, originals, dragOriginals - lastDragCount, lateOriginals, blockedSwaps)
+            val update = updateTimes.summaryAndReset()
+            val swap = swapTimes.summaryAndReset()
+            windowSummary = "active=$valid decoderWin=$decoded originalWin=$originals late33Win=$lateOriginals " +
+                "updateUsP50P95=$update swapUsP50P95=$swap mode=$before nextMode=${budget.mode} blockedSwaps=$blockedSwaps"
+            blockedSwaps = 0
+            lastDecoder = if (active) decoder else null
+            lastOriginals = originalFrameSamples
+            lastDragCount = dragOriginals
+            lateOriginals = 0
+        }
+    }
+
+    fun frameGenerationSummary(): String? = synchronized(presentationLock) {
         if (latchedFrames == 0L) null else "rendererSinceMonoMs=${presentationEpochNs / 1_000_000} " +
             "latchedTotal=$latchedFrames originalTotal=$originalFrameSamples " +
             "generatedTotal=${presentedFrames - originalFrameSamples} deferredTotal=$deferredRenders " +
             "coalescedNotificationsTotal=$coalescedNotifications " +
             "sourceGapSkipsTotal=$timestampSkips arrivalGapSkipsTotal=$arrivalSkips " +
-            "deadlineSkipsTotal=$deadlineSkips dragOriginalTotal=$dragOriginals swapMaxUs=${maxSwapDurationNs / 1000}"
-    } else null
+            "deadlineSkipsTotal=$deadlineSkips dragOriginalTotal=$dragOriginals swapMaxUs=${maxSwapDurationNs / 1000} $windowSummary"
+    }
 
     init {
         worker.post {
@@ -114,11 +159,11 @@ internal class CarPlayScaleRenderer(
     }
 
     fun noteDrag() {
-        if (!frameGeneration || closed.get()) return
+        if ((!frameGeneration && !adaptive) || closed.get()) return
         val now = SystemClock.uptimeMillis()
         val wasPrioritizing = CarPlayFrameGeneration.prioritizeOriginal(lastDragMs, now)
         lastDragMs = now
-        if (!wasPrioritizing) worker.post {
+        if (frameGeneration && !wasPrioritizing) worker.post {
             pendingOriginal?.let { original ->
                 worker.removeCallbacks(original)
                 original.run()
@@ -229,6 +274,10 @@ internal class CarPlayScaleRenderer(
             else -> "vec3 scalePixel(vec2 uv) { return sampleVideo(uv); }"
         }
         firstPass = ProgramHandles(program(source, external = true))
+        if (adaptive) {
+            linearPass = if (mode == CarPlayVideoScaling.OFF || mode == CarPlayVideoScaling.BILINEAR) firstPass else
+                ProgramHandles(program("vec3 scalePixel(vec2 uv) { return sampleVideo(uv); }", external = true))
+        }
         if (mode == CarPlayVideoScaling.FSR) {
             val rcasSource = shaderText(R.raw.lite8_rcas)
             secondPass = ProgramHandles(program(rcasSource, external = false))
@@ -277,6 +326,8 @@ internal class CarPlayScaleRenderer(
         val receivedAtNs = System.nanoTime()
         val toDrain = pendingFrames.getAndSet(0).coerceIn(1, 8)
         repeat(toDrain) { video.updateTexImage() }
+        val updatedNs = System.nanoTime()
+        synchronized(presentationLock) { updateTimes.add(updatedNs - receivedAtNs) }
         video.getTransformMatrix(transform)
         checkEgl(EGL.eglQuerySurface(display, window, EGL.EGL_WIDTH, outputDimension, 0), "eglQuerySurface(width)")
         val width = outputDimension[0]
@@ -286,6 +337,27 @@ internal class CarPlayScaleRenderer(
         val declared = sourceSize
         val dimensions = if (declared.first > 0 && declared.second > 0) declared else (width to height)
         val (sourceWidth, sourceHeight) = dimensions
+        val sourceNs = video.timestamp
+        if ((adaptive || frameGeneration) && dimensions == previousSourceSize &&
+            sourceNs > 0L && sourceNs == previousSourceNs) return
+        val drag = adaptive && prioritizingOriginal()
+        val level = budget.mode
+        synchronized(presentationLock) {
+            latchedFrames++
+            if (drag) dragOriginals++
+        }
+        // Bypass both FSR passes and the motion capture before allocating or binding any FBO.
+        if (drag || level == OriginalFrameBudget.Mode.LINEAR) {
+            previousFrameCaptured = false
+            previousSourceSize = dimensions
+            previousSourceNs = sourceNs
+            previousArrivalNs = receivedAtNs
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            GL.glViewport(0, 0, width, height)
+            draw(checkNotNull(linearPass), GL_TEXTURE_EXTERNAL_OES, videoTexture, sourceWidth, sourceHeight)
+            present(receivedAtNs)
+            return
+        }
         val twoPassFsr = secondPass != null && (sourceWidth != width || sourceHeight != height)
         if (twoPassFsr) {
             prepareIntermediate(width, height)
@@ -294,9 +366,13 @@ internal class CarPlayScaleRenderer(
             draw(checkNotNull(firstPass), GL_TEXTURE_EXTERNAL_OES, videoTexture, sourceWidth, sourceHeight)
         }
         val generator = interpolator
-        if (generator != null) {
-            renderGenerated(generator, video.timestamp, width, height, dimensions, twoPassFsr, receivedAtNs)
+        if (generator != null && level == OriginalFrameBudget.Mode.FULL) {
+            renderGenerated(generator, sourceNs, width, height, dimensions, twoPassFsr, receivedAtNs)
         } else {
+            previousFrameCaptured = false
+            previousSourceSize = dimensions
+            previousSourceNs = sourceNs
+            previousArrivalNs = receivedAtNs
             drawSourceToWindow(width, height, dimensions, twoPassFsr)
             present(receivedAtNs)
         }
@@ -334,17 +410,17 @@ internal class CarPlayScaleRenderer(
         receivedAtNs: Long,
     ) {
         val sourceChanged = sourceDimensions != previousSourceSize
-        if (!sourceChanged && sourceNs > 0L && sourceNs == previousSourceNs) return
         val (sourceWidth, sourceHeight) = sourceDimensions
-        synchronized(presentationLock) { latchedFrames++ }
         val sourceGap = if (sourceNs > 0L && previousSourceNs > 0L) sourceNs - previousSourceNs else 0L
         val delay = CarPlayFrameGeneration.delayNanos(sourceGap, receivedAtNs - previousArrivalNs)
         previousSourceNs = sourceNs
         previousArrivalNs = receivedAtNs
         previousSourceSize = sourceDimensions
-        if (prioritizingOriginal()) {
+        val touched = prioritizingOriginal()
+        // With no spare display slot, avoid paying for motion capture and a second swap.
+        if (touched || (adaptive && CarPlayFrameGeneration.noSpareRefresh(sourceGap, refreshHz))) {
             previousFrameCaptured = false
-            synchronized(presentationLock) { dragOriginals++ }
+            if (touched) synchronized(presentationLock) { dragOriginals++ }
             drawSourceToWindow(width, height, sourceDimensions, twoPassFsr)
             present(receivedAtNs)
             return
@@ -409,9 +485,12 @@ internal class CarPlayScaleRenderer(
         checkEgl(EGL.eglSwapBuffers(display, window), "eglSwapBuffers")
         val submittedAtNs = System.nanoTime()
         synchronized(presentationLock) {
+            swapTimes.add(submittedAtNs - swapStartedNs)
+            if (submittedAtNs - swapStartedNs >= 50_000_000L) blockedSwaps++
             presentedFrames++
             maxSwapDurationNs = maxOf(maxSwapDurationNs, submittedAtNs - swapStartedNs)
             if (originalReceivedAtNs != null) {
+                if (submittedAtNs - originalReceivedAtNs > 33_333_333L) lateOriginals++
                 originalFrameSamples++
                 originalFrameDelayNs += submittedAtNs - originalReceivedAtNs
             }

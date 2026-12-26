@@ -1,0 +1,159 @@
+package com.shilapi.xcertplay
+
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import com.shilapi.xcertplay.airplay.AirPlayIdentity
+import com.shilapi.xcertplay.airplay.AirPlaySession
+import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.media.AndroidMediaSink
+import com.shilapi.xcertplay.orchestration.CarPlayController
+import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.atomic.AtomicBoolean
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.MockedConstruction
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.mockConstruction
+import org.mockito.Mockito.verify
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.util.concurrent.PausedExecutorService
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import org.robolectric.util.ReflectionHelpers
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [23])
+@LooperMode(LooperMode.Mode.PAUSED)
+class CarPlayWifiRecoveryTest {
+    private lateinit var activity: CarPlayHostActivity
+    private lateinit var controllers: MockedConstruction<CarPlayController>
+    private lateinit var teardown: PausedExecutorService
+    private val previousProfile = NavigationMusicProfile.enabled
+
+    @Before fun setup() {
+        CarPlayBackgroundSession.clear()
+        NavigationMusicProfile.enabled = true
+        activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        controllers = mockConstruction(CarPlayController::class.java)
+        field<ExecutorService>("teardownExecutor").shutdownNow()
+        teardown = PausedExecutorService()
+        set("teardownExecutor", teardown)
+        val size = Class.forName("com.shilapi.xcertplay.CarPlayHostActivity\$DisplaySize")
+            .getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.newInstance(1024, 600)
+        set("activeDisplaySize", size)
+        set("airPlayIdentity", AirPlayIdentity.generate())
+        set("mfiTarget", MfiTarget.USB_CH341)
+        set("wirelessEnabled", true)
+        set("wirelessPermissionsReady", true)
+        set("microphonePermissionResolved", true)
+        set("directSurfaceView", AirPlayPersistence.loadDirectSurfaceView(activity))
+    }
+
+    @After fun cleanup() {
+        field<AtomicBoolean>("shuttingDown").set(true)
+        field<Handler>("mainHandler").removeCallbacksAndMessages(null)
+        CarPlayMediaKeys.detach(field<CarPlayController?>("controller"))
+        field<AndroidMediaSink?>("sink")?.close()
+        field<ExecutorService>("airPlayCommandExecutor").shutdownNow()
+        teardown.shutdownNow()
+        controllers.close()
+        CarPlayBackgroundSession.clear()
+        NavigationMusicProfile.enabled = previousProfile
+    }
+
+    @Test fun disabledP2pRetiresOnlyTheCurrentSessionAndResumesExactlyOnce() {
+        startActiveSession()
+        val original = controllers.constructed().single()
+        broadcast(false)
+        broadcast(false)
+        assertEquals(1, field<Int>("restartGeneration"))
+        finishTeardown()
+        verify(original).close()
+        assertNull(field<AirPlaySession?>("activeAirPlaySession"))
+        assertEquals(1, field<Int?>("waitingForWifiGeneration"))
+        assertEquals(activity.getString(R.string.turn_on_wi_fi_in_the_head_unit_s_settings_to_connect),
+            field<String>("latestStage"))
+        broadcast(false)
+        assertEquals(1, field<Int>("restartGeneration"))
+        assertEquals(1, controllers.constructed().size)
+        broadcast(true)
+        broadcast(true)
+        assertNull(field<Int?>("waitingForWifiGeneration"))
+        assertEquals(2, controllers.constructed().size)
+        verify(controllers.constructed().last()).start()
+    }
+
+    @Test fun stoppingWhileWaitingForWifiCannotReopenCarPlay() {
+        startActiveSession()
+        broadcast(false)
+        finishTeardown()
+        CarPlayBackgroundSession.stop()
+        broadcast(true)
+        assertTrue(field<AtomicBoolean>("shuttingDown").get())
+        assertNull(field<Int?>("waitingForWifiGeneration"))
+        assertEquals(1, controllers.constructed().size)
+        finishTeardown()
+    }
+
+    @Test fun staleOwnerOtherTransportAndExhaustedBudgetDoNotRestart() {
+        startActiveSession()
+        ReflectionHelpers.setField(CarPlayBackgroundSession, "owner", Any())
+        broadcast(false)
+        assertEquals(0, field<Int>("restartGeneration"))
+        ReflectionHelpers.setField(CarPlayBackgroundSession, "owner", activity)
+        set("wirelessHotspotMode", WirelessHotspotMode.MANUAL)
+        broadcast(false)
+        assertEquals(0, field<Int>("restartGeneration"))
+        set("wirelessHotspotMode", WirelessHotspotMode.WIFI_P2P)
+        set("startupRetryStopped", true)
+        broadcast(false)
+        assertEquals(0, field<Int>("restartGeneration"))
+    }
+
+    @Test fun initialWaitHasNoOwnerAndAnOldGenerationCannotConsumeIt() {
+        broadcast(false)
+        start()
+        assertEquals(0, field<Int?>("waitingForWifiGeneration"))
+        set("waitingForWifiGeneration", -1)
+        broadcast(true)
+        assertTrue(controllers.constructed().isEmpty())
+        set("waitingForWifiGeneration", 0)
+        broadcast(true)
+        broadcast(true)
+        assertEquals(1, controllers.constructed().size)
+    }
+
+    private fun startActiveSession() {
+        broadcast(true)
+        start()
+        assertTrue(CarPlayBackgroundSession.isOwner(activity))
+        set("activeAirPlaySession", mock(AirPlaySession::class.java))
+    }
+
+    private fun start() = ReflectionHelpers.callInstanceMethod<Unit>(activity, "maybeStartCarPlay")
+
+    private fun finishTeardown() {
+        teardown.runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun broadcast(enabled: Boolean) {
+        activity.applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled = enabled
+        field<BroadcastReceiver>("wifiStateReceiver").onReceive(activity, Intent(WifiManager.WIFI_STATE_CHANGED_ACTION))
+    }
+
+    private fun set(name: String, value: Any) = ReflectionHelpers.setField(activity, name, value)
+    private fun <T> field(name: String): T = ReflectionHelpers.getField(activity, name)
+}

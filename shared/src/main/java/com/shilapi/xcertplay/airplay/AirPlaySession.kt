@@ -32,6 +32,7 @@ interface AirPlaySessionListener {
     fun onControlRequestCompleted(method: String, path: String, cseq: String, elapsedMillis: Long) {}
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
+    /** Legacy name: confirms submission to the main display, not physical presentation. */
     fun onVideoFrameRendered(session: AirPlaySession) {}
     fun onTransportError(message: String) {}
     fun onDeviceInfo(session: AirPlaySession, info: AirPlayDeviceInfo) {}
@@ -60,6 +61,8 @@ interface AirPlayMediaHandler {
     fun onBufferedAudioControl(session: AirPlaySession, method: String, body: Map<String, Any?>): Map<String, Any?>? = null
     fun onFeedback(session: AirPlaySession): Map<String, Any?>? = null
     fun onTeardown(session: AirPlaySession, type: Int) {}
+    fun onSingleStreamTeardown(session: AirPlaySession, type: Int) = onTeardown(session, type)
+    fun cancelPromptTail(session: AirPlaySession) {}
     fun onSessionClosed(session: AirPlaySession) {}
     fun setIapTunnelHandler(handler: ((BlockingDuplexByteStream) -> Boolean)?) {}
     fun onSetupResponseSent(session: AirPlaySession) {}
@@ -150,7 +153,7 @@ class AirPlaySession(
 
     internal fun logDebug(message: String) = debugLog(message)
 
-    internal fun videoFrameRendered() {
+    internal fun videoFrameSubmitted() {
         if (!closed.get()) listener.onVideoFrameRendered(this)
     }
 
@@ -882,10 +885,17 @@ class AirPlaySession(
         if (types == null || STREAM_TYPE_MAIN_SCREEN in types) mainScreenToken = null
         if (types == null || STREAM_TYPE_ALT_SCREEN in types) clearClusterContent()
         if (types == null) {
+            media.cancelPromptTail(this)
             activeStreams.toList().forEach { media.onTeardown(this, it) }
             activeStreams.clear()
         } else {
-            types.forEach { type -> if (activeStreams.remove(type)) media.onTeardown(this, type) }
+            if (STREAM_TYPE_MAIN_SCREEN in types) media.cancelPromptTail(this)
+            types.forEach { type ->
+                if (activeStreams.remove(type)) {
+                    if (types.size == 1 && type == 101) media.onSingleStreamTeardown(this, type)
+                    else media.onTeardown(this, type)
+                }
+            }
         }
         if (STREAM_TYPE_ALT_SCREEN !in activeStreams) clearClusterContent()
         return RtspMessage.Response(status = 200)

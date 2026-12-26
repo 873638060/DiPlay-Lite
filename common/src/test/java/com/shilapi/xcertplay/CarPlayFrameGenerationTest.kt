@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CarPlayFrameGenerationTest {
+    @Test fun fastSourcesSkipInterpolationOnTheCarPanel() {
+        assertTrue(CarPlayFrameGeneration.noSpareRefresh(16_666_667L, 57.44f))
+        assertTrue(CarPlayFrameGeneration.noSpareRefresh(22_222_222L, 57.44f))
+        assertFalse(CarPlayFrameGeneration.noSpareRefresh(33_333_333L, 57.44f))
+        assertFalse(CarPlayFrameGeneration.noSpareRefresh(16_666_667L, 120f))
+        assertFalse(CarPlayFrameGeneration.noSpareRefresh(16_666_667L, 0f))
+    }
+
     @Test fun originalsHavePriorityDuringMoveAndItsResponseWindow() {
         assertFalse(CarPlayFrameGeneration.prioritizeOriginal(-1, 1_000))
         assertTrue(CarPlayFrameGeneration.prioritizeOriginal(1_000, 1_000))

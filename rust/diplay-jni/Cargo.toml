@@ -1,0 +1,12 @@
+[package]
+name = "diplay-jni"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "diplay_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+core_logic = { package = "diplay-core", path = "../diplay-core" }

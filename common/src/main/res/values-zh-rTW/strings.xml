@@ -786,4 +786,9 @@
     <string name="settings_frame_generation">2× 影格生成（實驗性）</string>
     <string name="settings_frame_generation_description">依目前影格率設定插入中間影格。原始 60 FPS 時，目標輸出 120 FPS。下次連接 CarPlay 時生效。</string>
     <string name="settings_frame_generation_fallback">影格生成無法使用，已切換到影片直出。</string>
+    <string name="home_wifi_scan_advisory">Android 6 背景 Wi-Fi 掃描可能影響直連時的導航語音。停車後可切換到車載熱點模式，比較播報是否更流暢。</string>
+    <string name="home_open_wifi_settings">開啟系統 Wi-Fi 設定</string>
+    <string name="home_mt3561_preset_active">已啟用 MT3561 低延遲預設</string>
+    <string name="home_mt3561_preset_apply">套用 MT3561 低延遲預設</string>
+    <string name="video_readout_nav_health">導航缺包 %1$d · 補齊 %2$d</string>
 </resources>

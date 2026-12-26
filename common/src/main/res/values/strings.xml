@@ -829,4 +829,9 @@
     <string name="settings_frame_generation">2× frame generation (experimental)</string>
     <string name="settings_frame_generation_description">Generate an intermediate frame for each pair. 60 FPS input targets 120 FPS output. Applies on the next CarPlay connection.</string>
     <string name="settings_frame_generation_fallback">Frame generation unavailable. Using direct video output.</string>
+    <string name="home_wifi_scan_advisory">On Android 6, background Wi-Fi scans may interrupt navigation audio in Wi-Fi Direct mode. When parked, try Car Hotspot and compare.</string>
+    <string name="home_open_wifi_settings">Open Wi-Fi settings</string>
+    <string name="home_mt3561_preset_active">MT3561 low-latency preset active</string>
+    <string name="home_mt3561_preset_apply">Apply MT3561 low-latency preset</string>
+    <string name="video_readout_nav_health">Nav loss %1$d · concealed %2$d</string>
 </resources>

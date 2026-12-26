@@ -223,15 +223,13 @@ class T3LegacyRuntimeTest {
     }
 
     private fun renderH264ToSurface(texture: android.graphics.SurfaceTexture, surface: android.view.Surface) {
-        val rendered = CountDownLatch(1)
+        val firstSubmitted = CountDownLatch(1)
+        val submission = FirstFrameSubmission { firstSubmitted.countDown() }
         val frameAvailable = CountDownLatch(1)
         texture.setOnFrameAvailableListener { frameAvailable.countDown() }
         val sink = AndroidMediaSink(surface = surface, videoWidth = 320, videoHeight = 240)
         val lines = Collections.synchronizedList(mutableListOf<String>())
-        sink.setVideoDiagnosticHandler(0) { line ->
-            lines += line
-            if (line.contains("first frame rendered")) rendered.countDown()
-        }
+        sink.setVideoDiagnosticHandler(0) { line -> lines += line }
         val encoder = android.media.MediaCodec.createEncoderByType("video/avc")
         var encoderStarted = false
         try {
@@ -248,7 +246,7 @@ class T3LegacyRuntimeTest {
             val info = android.media.MediaCodec.BufferInfo()
             var submitted = 0
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (System.nanoTime() < deadline && rendered.count > 0) {
+            while (System.nanoTime() < deadline && firstSubmitted.count > 0) {
                 if (submitted < 10) {
                     val input = encoder.dequeueInputBuffer(10000)
                     if (input >= 0) {
@@ -291,12 +289,12 @@ class T3LegacyRuntimeTest {
                             configureH264Sink(sink,
                                 units.first { it[0].toInt() and 31 == 7 },
                                 units.first { it[0].toInt() and 31 == 8 })
-                        } else sink.onVideoFrame(0, packet)
+                        } else sink.onVideoFrame(0, packet, 0L, System.nanoTime(), submission)
                     }
                     encoder.releaseOutputBuffer(output, false)
                 }
             }
-            assertTrue("First decoded frame: $lines", rendered.await(2, TimeUnit.SECONDS))
+            assertTrue("First decoder output submitted: $lines", firstSubmitted.await(2, TimeUnit.SECONDS))
             assertTrue("Surface received no frame: $lines", frameAvailable.await(2, TimeUnit.SECONDS))
         } finally {
             if (encoderStarted) encoder.stop()

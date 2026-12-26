@@ -162,6 +162,36 @@ object AirPlayPersistence {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("video_scaling", mode.key).commit()
     }
 
+    internal fun isMt3561(): Boolean = NavigationMusicProfile.enabled && realSdkInt() == 23 &&
+        Build.HARDWARE.equals("mt3561", ignoreCase = true)
+
+    internal fun loadMtkHevcTrial(context: Context): Boolean = isMt3561() &&
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("mt3561_hevc_low_latency", false)
+
+    internal fun saveMtkHevcTrial(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("mt3561_hevc_low_latency", enabled).apply()
+    }
+
+    /** One explicit action, one preferences transaction. Never run this as an upgrade migration. */
+    internal fun saveDirectVideoPreset(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_HEVC_TRANSPORT, false)
+            .putBoolean(KEY_FRAME_GENERATION, false)
+            .putBoolean(KEY_DIRECT_SURFACE_VIEW, true)
+            .putString("video_scaling", CarPlayVideoScaling.OFF.key)
+            .putInt("display_scale_percent", 100)
+            .remove("display_scale_permille")
+            .putInt(KEY_FPS, 30)
+            .commit()
+    }
+
+    internal fun isDirectVideoPresetActive(context: Context): Boolean =
+        !loadHevcTransportEnabled(context) &&
+            !loadFrameGenerationEnabled(context) &&
+            loadDirectSurfaceView(context) &&
+            loadFps(context) == 30
+
     fun loadHevcTransportEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_HEVC_TRANSPORT, false)
 
