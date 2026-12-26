@@ -74,7 +74,7 @@ interface AirPlayMediaHandler {
  * It owns the RTSP framing, pairing/auth/info routing, the encrypted event channel used for HID
  * input, stream SETUP/TEARDOWN routing, the NTP timing exchange, and the keep-alive socket.
  */
-class AirPlaySession(
+class AirPlaySession @JvmOverloads constructor(
     private val socket: Socket,
     private val config: AirPlayConfig,
     private val identity: AirPlayIdentity,
@@ -82,6 +82,8 @@ class AirPlaySession(
     private val mfi: MfiAuthenticator?,
     private val listener: AirPlaySessionListener,
     private val media: AirPlayMediaHandler,
+    /** The exact accept event from the wireless listener. Wired sessions have no event. */
+    internal val tcpAcceptance: AirPlayTcpAccepted? = null,
 ) : Closeable {
     internal val pairSetup = PairSetup(identity, pairings)
     internal val pairVerify = PairVerify(identity, pairings)

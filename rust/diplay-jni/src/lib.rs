@@ -3,6 +3,19 @@
 use std::ffi::c_void;
 
 #[no_mangle]
+pub extern "system" fn Java_com_shilapi_xcertplay_orchestration_SessionBindings_step(
+    _: *mut c_void,
+    _: *mut c_void,
+    state: i64,
+    event: i32,
+    generation: i32,
+    token: i32,
+    flags: i32,
+) -> i64 {
+    core_logic::session_step(state, event, generation, token, flags)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_shilapi_xcertplay_orchestration_RecoveryBindings_decide(
     _: *mut c_void,
     _: *mut c_void,

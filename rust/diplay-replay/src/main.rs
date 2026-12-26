@@ -1,5 +1,5 @@
 //! Replay a single synthetic stream, one metadata event per line.
-use diplay_core::{frame_excess, receive, recovery};
+use diplay_core::{frame_excess, receive, recovery, session_step};
 use std::io::{self, BufRead};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -18,6 +18,23 @@ fn replay(input: impl BufRead) -> Result<(), Box<dyn std::error::Error>> {
             .split_whitespace()
             .collect();
         match fields.as_slice() {
+            ["session", state, event, generation, token, flags, expected] => {
+                let result = session_step(
+                    state.parse()?,
+                    event.parse()?,
+                    generation.parse()?,
+                    token.parse()?,
+                    flags.parse()?,
+                );
+                if result < 0 || result != expected.parse::<i64>()? {
+                    return Err(format!(
+                        "session mismatch at line {}: expected {expected}, got {result}",
+                        index + 1
+                    )
+                    .into());
+                }
+                println!("session event={event} result={result}");
+            }
             ["recovery", kind, flags, now, a, b, c, d, expected] => {
                 let result = recovery(
                     kind.parse()?,
@@ -63,6 +80,16 @@ fn replay(input: impl BufRead) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_snapshots_replay_individually_and_reject_bad_records() {
+        let fixtures = include_bytes!("../../session-cases.txt");
+        replay(&fixtures[..]).unwrap();
+        let err = replay(&b"# header\nsession 0 1 0 0 0 16"[..]).unwrap_err();
+        assert!(err.to_string().contains("session mismatch at line 2"));
+        assert!(replay(&b"session 0 99 0 0 0 -1"[..]).is_err());
+        assert!(replay(&b"session 1 6 0 2147483648 0 0"[..]).is_err());
+    }
 
     #[test]
     fn fixed_policy_snapshots_match_and_corrupt_expectations_fail() {

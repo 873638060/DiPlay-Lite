@@ -15,6 +15,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +39,7 @@ class WirelessStartupRecoveryTest {
 
     @After fun cleanup() {
         ReflectionHelpers.getField<Handler>(activity, "mainHandler").removeCallbacksAndMessages(null)
+        ShadowAlertDialog.getLatestAlertDialog()?.dismiss()
         CarPlayBackgroundSession.clear()
     }
 

@@ -15,6 +15,41 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
 class AirPlayTcpAcceptTest {
+    @Test fun overlappingSocketsRetainTheirOwnAcceptEventsThroughTeardown() {
+        val service = Robolectric.buildService(CarPlayVpnService::class.java).create().get()
+        val address = InetAddress.getByName("127.0.0.1")
+        val received = LinkedBlockingQueue<AirPlayTcpAccepted>()
+        val closed = LinkedBlockingQueue<AirPlaySession>()
+        try {
+            assertEquals(CarPlayVpnService.AttachResult.Started, service.attachWireless(
+                address, AirPlayConfig("test", "test", "", "1", AirPlayDisplayConfig(800, 480), port = 0),
+                AirPlayIdentity(ByteArray(32), ByteArray(32), "test"), PairingStore(), null,
+                object : AirPlaySessionListener {
+                    override fun onTcpAccepted(event: AirPlayTcpAccepted) { received.add(event) }
+                },
+                object : AirPlayMediaHandler {
+                    // Loopback is filtered from external callbacks. Media still sees both sessions.
+                    override fun onSessionClosed(session: AirPlaySession) { closed.add(session) }
+                },
+                listenerIdentity = AirPlayListenerIdentity(1),
+            ))
+            val port = service.boundPort()!!
+            Socket(address, port).use { a ->
+                val first = received.poll(3, TimeUnit.SECONDS)!!
+                Socket(address, port).use {
+                    val second = received.poll(3, TimeUnit.SECONDS)!!
+                    assertNotSame(first, second)
+                    a.close()
+                    assertSame(first, closed.poll(3, TimeUnit.SECONDS)!!.tcpAcceptance)
+                    it.close()
+                    assertSame(second, closed.poll(3, TimeUnit.SECONDS)!!.tcpAcceptance)
+                }
+            }
+        } finally {
+            service.detach()
+        }
+    }
+
     @Test fun bothAddressFamiliesReportOwnerAndOldCleanupPreservesNewListener() {
         val ipv6Reachable = try {
             java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("::1")).use { s ->

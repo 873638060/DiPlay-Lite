@@ -3,6 +3,8 @@ package com.shilapi.xcertplay.orchestration
 import com.shilapi.xcertplay.airplay.AirPlayListenerIdentity
 import com.shilapi.xcertplay.airplay.AirPlayTcpAccepted
 import com.shilapi.xcertplay.network.WirelessStartupPolicy
+import java.util.Collections
+import java.util.IdentityHashMap
 
 internal class FirstTcpWatchdog(
     val listener: AirPlayListenerIdentity,
@@ -19,6 +21,10 @@ internal class FirstTcpWatchdog(
         private set
     private var firstStartNanos: Long? = null
     private var firstAcceptNanos: Long? = null
+    // A listener can accept several sockets at the same instant, including across IP families.
+    // The event object, not its timestamp or structural equality, identifies the socket.
+    private var pendingConnections: MutableSet<AirPlayTcpAccepted>? =
+        Collections.newSetFromMap(IdentityHashMap<AirPlayTcpAccepted, Boolean>())
     private var success = false
     private var cancelTimer: (() -> Unit)? = null
     private var cancelNoActivityTimer: (() -> Unit)? = null
@@ -65,6 +71,7 @@ internal class FirstTcpWatchdog(
         shadow?.check(ACCEPT, if (accept) 1 else 0, facts() or
             (if (matches) SAME_LISTENER else 0) or (if (event.internal) INTERNAL else 0))
         if (!accept) return false
+        pendingConnections?.add(event)
         if (firstAcceptNanos == null) {
             firstAcceptNanos = event.acceptedAtNanos
             log("first TCP atNs=${event.acceptedAtNanos}")
@@ -78,6 +85,7 @@ internal class FirstTcpWatchdog(
         if (terminated) return false
         if (!success) log("session established atNs=${nowNanos()}")
         success = true
+        pendingConnections = null
         cancel()
         return true
     }
@@ -86,11 +94,16 @@ internal class FirstTcpWatchdog(
         shadow?.check(TERMINATE, if (terminated) 0 else 1, facts())
         if (terminated) return false
         terminated = true
+        pendingConnections = null
         cancel()
         return true
     }
 
-    @Synchronized fun onTcpClosedBeforeEstablished(graceMillis: Long = 5000L) {
+    @Synchronized fun onTcpClosedBeforeEstablished(event: AirPlayTcpAccepted, graceMillis: Long = 5000L) {
+        // Only the final known close is a watchdog event. A superseded socket, local probe
+        // or repeated close cannot shorten another handshake or extend an existing grace.
+        val waiting = pendingConnections ?: return
+        if (!waiting.remove(event) || waiting.isNotEmpty()) return
         val rearm = !terminated && !success
         shadow?.check(ARM_GRACE, if (rearm) graceMillis + 1 else 0, facts(), a = graceMillis)
         if (!rearm) return
@@ -116,6 +129,7 @@ internal class FirstTcpWatchdog(
                 return
             }
             terminated = true
+            pendingConnections = null
             cancel()
             val reason = if (early) "no-activity timeout" else "timeout"
             log("first TCP $reason atNs=${nowNanos()} startNs=$firstStartNanos")

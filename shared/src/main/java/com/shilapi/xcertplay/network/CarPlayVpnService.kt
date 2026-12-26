@@ -642,11 +642,10 @@ class CarPlayVpnService : VpnService() {
                         return
                     }
                     val internalPeer = isInternalAirPlayPeer(socket.inetAddress, socket.localAddress)
-                    current.listenerIdentity?.let { owner ->
-                        current.listener.onTcpAccepted(AirPlayTcpAccepted(
-                            owner, internalPeer, acceptedAtNanos,
-                        ))
+                    val acceptance = current.listenerIdentity?.let { owner ->
+                        AirPlayTcpAccepted(owner, internalPeer, acceptedAtNanos)
                     }
+                    if (acceptance != null) current.listener.onTcpAccepted(acceptance)
                     runCatching { current.listener.onDebugLog(
                         "airplay TCP accepted family=${if (socket.inetAddress is Inet6Address) "IPv6" else "IPv4"}",
                     ) }
@@ -680,6 +679,7 @@ class CarPlayVpnService : VpnService() {
                             }
                         },
                         media = current.media,
+                        tcpAcceptance = acceptance,
                     ).also(::addSession)
                 }
                 session.start()

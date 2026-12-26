@@ -96,6 +96,8 @@ import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
 import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.RecoveryShadow
+import com.shilapi.xcertplay.orchestration.SessionEvent
+import com.shilapi.xcertplay.orchestration.SessionShadow
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.orchestration.isManualHotspotChannelCompatible
 import com.shilapi.xcertplay.settings.ConnectionSettingsSection
@@ -817,6 +819,10 @@ class CarPlayHostActivity : ComponentActivity() {
     private var handshakeResetInProgress = false
     private var startAfterHandshakeReset = false
     private var restartGeneration = 0
+    // Even a host waiting for the first Wi-Fi broadcast may have no stored stopAction.
+    private val startEpoch = CarPlayBackgroundSession.stopEpoch
+    private val sessionShadow = SessionShadow.create(::logRecovery)
+    private var retrySerial = 0
     private var reconnectScheduled = false
     private var pendingLossRetry: Runnable? = null
     private var waitingForWifiGeneration: Int? = null
@@ -826,9 +832,34 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
+    // UI-thread observations only. The native stream keeps its own state between events.
+    private fun observeSession(
+        event: SessionEvent, source: Int = restartGeneration, token: Int = 0,
+        accepted: Boolean = true, foreign: Boolean = false, blocked: Boolean = false,
+    ) {
+        val observer = sessionShadow ?: return
+        val phase = when {
+            shuttingDown.get() -> SessionShadow.STOPPED
+            handshakeResetInProgress -> SessionShadow.CLOSING
+            activeAirPlaySession != null -> SessionShadow.ACTIVE
+            controller != null -> SessionShadow.BOUND
+            else -> SessionShadow.READY
+        }
+        observer.observe(
+            event, source, token, foreign, blocked, accepted, restartGeneration, phase,
+            waitingForWifiGeneration == restartGeneration, if (pendingLossRetry == null) 0 else retrySerial,
+        )
+    }
+
+    private fun ownsLiveHost(): Boolean = CarPlayBackgroundSession.isOwner(this) &&
+        startEpoch == CarPlayBackgroundSession.stopEpoch && !shuttingDown.get()
+
+    private fun canStartHost(): Boolean = !shuttingDown.get() && !isFinishing && !isDestroyed &&
+        CarPlayBackgroundSession.acceptsStart(startEpoch)
+
     private fun onCarWifiStateChanged() {
-        if (!NavigationMusicProfile.enabled || !wirelessEnabled || shuttingDown.get() ||
-            isFinishing || isDestroyed || startupRetryStopped || handshakeResetInProgress) return
+        if (!NavigationMusicProfile.enabled || !wirelessEnabled || !canStartHost() ||
+            startupRetryStopped || handshakeResetInProgress) return
         // The Activity owns the session. The receiver can outlive a hand-off to another host.
         val initialStart = controller == null && activeAirPlaySession == null && restartGeneration == 0
         if (!CarPlayBackgroundSession.acceptsWifiChange(this, initialStart)) return
@@ -839,8 +870,12 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         val generation = waitingForWifiGeneration ?: return
-        if (generation != restartGeneration) return
+        if (generation != restartGeneration) {
+            observeSession(SessionEvent.WIFI_ON, generation, accepted = false)
+            return
+        }
         waitingForWifiGeneration = null
+        observeSession(SessionEvent.WIFI_ON)
         appendLog("Wi-Fi enabled; resuming DiPlay wireless recovery generation=$generation")
         if (controller == null) maybeStartCarPlay() else reconnectAfterLoss("Car Wi-Fi restored")
     }
@@ -855,6 +890,7 @@ class CarPlayHostActivity : ComponentActivity() {
             isCarWifiEnabled()) return false
         if (waitingForWifiGeneration != restartGeneration) {
             waitingForWifiGeneration = restartGeneration
+            observeSession(SessionEvent.WAIT_WIFI)
             appendLog("Wireless recovery waiting for car Wi-Fi to be enabled generation=$restartGeneration")
         }
         val waiting = getString(R.string.turn_on_wi_fi_in_the_head_unit_s_settings_to_connect)
@@ -1387,6 +1423,12 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // singleTask may reuse the stopped, ownerless Wi-Fi wait. Start a fresh host only
+        // on a new launch, never from the old host's delayed permission or display callback.
+        if (startEpoch != CarPlayBackgroundSession.stopEpoch && !shuttingDown.get()) {
+            if (CarPlayBackgroundSession.acceptsStart(CarPlayBackgroundSession.stopEpoch)) recreate()
+            return
+        }
         if (isIphoneUsbAttachment(intent)) {
             // A fresh attach is the physical replug the stop messages ask
             // for (issue #359): the stopped episode is over.
@@ -4373,11 +4415,18 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onSessionActive(session: AirPlaySession) {
                 runOnUiThread {
-                    if (controllerGeneration != restartGeneration) {
+                    val foreign = !ownsLiveHost()
+                    if (foreign || controllerGeneration != restartGeneration) {
+                        observeSession(SessionEvent.ACTIVE, controllerGeneration, accepted = false, foreign = foreign)
                         return@runOnUiThread
                     }
-                    if (activeAirPlaySession !== session) {
+                    // The same AirPlaySession can recover before either the retry or Wi-Fi broadcast.
+                    if (pendingLossRetry != null) {
                         cancelLossRetry()
+                        observeSession(SessionEvent.CANCEL_RETRY, token = retrySerial)
+                    }
+                    waitingForWifiGeneration = null
+                    if (activeAirPlaySession !== session) {
                         smoothnessLoad.reset()
                         lastMediaLivenessMs = 0L
                         appendLog("Connection stage=airplay-session-active")
@@ -4385,6 +4434,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (activeAirPlaySession !== session) scalingWatchdog.reset()
                     activeAirPlaySession = session
                     CarPlayBackgroundSession.active = true
+                    observeSession(SessionEvent.ACTIVE, controllerGeneration)
                     reconnectAttempts = 0
                     clearStartupRetryStop()
                     logThemeState(ThemeModeDiagnostics.Source.SESSION_ACTIVE, resources.configuration)
@@ -4396,7 +4446,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onVideoFrameRendered(session: AirPlaySession) {
                 runOnUiThread {
-                    if (controllerGeneration != restartGeneration || activeAirPlaySession !== session || shuttingDown.get()) return@runOnUiThread
+                    if (controllerGeneration != restartGeneration || activeAirPlaySession !== session || !ownsLiveHost()) return@runOnUiThread
                     if (SCREEN_TYPE_MAIN !in activeScreenStreamTypes) {
                         activeScreenStreamTypes.add(SCREEN_TYPE_MAIN)
                         updateDebugOverlays()
@@ -4423,15 +4473,16 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun onSessionEnded(session: AirPlaySession) {
                 runOnUiThread {
                     val active = activeAirPlaySession
-                    if (active != null && active !== session) {
-                        // 探针或非活动握手结束时，保留当前播放会话。
-                        appendLog("Non-active AirPlay connection ended; keeping the live session")
+                    val foreign = !ownsLiveHost() || (active != null && active !== session)
+                    if (foreign || controllerGeneration != restartGeneration || startupRetryStopped) {
+                        observeSession(SessionEvent.ENDED, controllerGeneration, accepted = false,
+                            foreign = foreign, blocked = startupRetryStopped)
                         return@runOnUiThread
                     }
-                    if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
                     startupRetryBudget.disconnected()
                     activeAirPlaySession = null
                     CarPlayBackgroundSession.active = false
+                    observeSession(SessionEvent.ENDED, controllerGeneration)
                     if (menuOpen) {
                         recoveryPendingAfterMenu = true
                         return@runOnUiThread
@@ -4451,7 +4502,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onTransportError(message: String) {
                 runOnUiThread {
-                    if (controllerGeneration != restartGeneration || startupRetryStopped) return@runOnUiThread
+                    if (controllerGeneration != restartGeneration || startupRetryStopped || !ownsLiveHost()) return@runOnUiThread
                     startupRetryBudget.disconnected()
                     if (menuOpen) {
                         recoveryPendingAfterMenu = true
@@ -4518,7 +4569,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun createStatusReporter(
         controllerGeneration: Int,
     ): (CarPlayStatus) -> Unit = report@{ status ->
-        if (controllerGeneration != restartGeneration) return@report
+        if (controllerGeneration != restartGeneration || !ownsLiveHost()) return@report
         if (menuOpen) {
             if (status is CarPlayStatus.Failed) failurePendingAfterMenu = status
             return@report
@@ -4550,6 +4601,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun adoptBackgroundSession(): Boolean {
+        if (!canStartHost()) return false
         val snapshot = CarPlayBackgroundSession.snapshot() ?: return false
         if (snapshot.controller.isClosed()) {
             CarPlayBackgroundSession.clear(snapshot.controller)
@@ -4589,13 +4641,15 @@ class CarPlayHostActivity : ComponentActivity() {
             }
         }
 
+        waitingForWifiGeneration = null
+        observeSession(SessionEvent.BIND)
         val generation = restartGeneration
         snapshot.controller.attachUi(
             createSessionListener(generation),
             createStatusReporter(generation),
         )
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
-            onScreenStreamStateChanged(restartGeneration, type, active)
+            onScreenStreamStateChanged(generation, type, active)
         }
         currentSurface?.let(::attachSurface)
         sink?.refreshPicture(SCREEN_TYPE_MAIN)
@@ -4620,7 +4674,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun startCarPlay(size: DisplaySize) {
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) return
-        if (shuttingDown.get() || menuOpen || handshakeResetInProgress || controller != null) return
+        if (!canStartHost() || menuOpen || handshakeResetInProgress || controller != null) return
         if (wirelessEnabled) {
             val hotspotError = manualHotspotSettingsError()
             if (hotspotError != null) {
@@ -4736,6 +4790,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 finish()
             }
         }
+        observeSession(SessionEvent.BIND, controllerGeneration)
         try {
             val service = Intent(this, DiPlaySessionService::class.java)
             if (realSdkInt() >= Build.VERSION_CODES.O) startForegroundService(service)
@@ -5184,8 +5239,9 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun maybeStartCarPlay() {
-        if (shuttingDown.get()) return
+        if (!canStartHost()) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
+            if (controller != null) return // Already handed off. Only a new host can adopt.
             if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
             return
         }
@@ -5218,7 +5274,10 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         if (deferReconnectUntilWifiEnabled()) return
-        waitingForWifiGeneration = null
+        if (waitingForWifiGeneration != null) {
+            waitingForWifiGeneration = null
+            observeSession(SessionEvent.WIFI_ON)
+        }
         startCarPlay(size)
     }
 
@@ -5259,7 +5318,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun mayReconnect(generation: Int): Boolean {
         val gate = reconnectPolicy.gate(
-            owner = CarPlayBackgroundSession.isOwner(this), current = generation == restartGeneration,
+            owner = ownsLiveHost(), current = generation == restartGeneration,
             menu = menuOpen, stopping = shuttingDown.get(), resetting = handshakeResetInProgress,
             exhausted = startupRetryStopped, scheduled = reconnectScheduled,
         )
@@ -5367,6 +5426,9 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         reconnectScheduled = true
         val generation = restartGeneration
+        // The Runnable object remains authoritative even after this diagnostic serial wraps.
+        if (!displayRequest) retrySerial = (retrySerial % SessionShadow.MAX_TOKEN) + 1
+        val token = retrySerial
         val delayMillis = startupDelay ?: reconnectPolicy.delayMillis(
             reconnectAttempts, reason.contains("AirPlay iAP tunnel", ignoreCase = true),
         )
@@ -5376,20 +5438,30 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun run() {
                 // A phone can reconnect on the same listener before this callback runs.
                 // Never consume the scheduled flag of a newer retry, even within one generation.
-                if (!displayRequest && pendingLossRetry !== this) return
-                if (!displayRequest) pendingLossRetry = null
+                if (!displayRequest) {
+                    if (pendingLossRetry !== this || generation != restartGeneration) {
+                        observeSession(SessionEvent.FIRE_RETRY, generation, token, accepted = false)
+                        return
+                    }
+                    // Release this host's timer even after hand-off. mayReconnect rechecks ownership.
+                    pendingLossRetry = null
+                    observeSession(SessionEvent.FIRE_RETRY, generation, token)
+                }
                 if (generation == restartGeneration) reconnectScheduled = false
                 if (!mayReconnect(generation)) return
                 if (!deferReconnectUntilWifiEnabled()) restartCarPlay("Reconnecting after $reason")
             }
         }
-        if (!displayRequest) pendingLossRetry = retry
+        if (!displayRequest) {
+            pendingLossRetry = retry
+            observeSession(SessionEvent.ARM_RETRY, generation, token)
+        }
         mainHandler.postDelayed(retry, delayMillis)
     }
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
     private fun restartCarPlay(reason: String) {
-        if (!CarPlayBackgroundSession.isOwner(this)) return
+        if (!ownsLiveHost()) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
         // Issue #359: the stop is a hard gate for this connection episode.
         // Automatic restart paths (display changes, deferred recoveries,
@@ -5418,6 +5490,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayMediaKeys.detach(oldController)
         CarPlayBackgroundSession.clear(oldController, keepOwner = true)
         controller = null
+        observeSession(SessionEvent.RESTART, generation - 1)
         oldSink?.let(retiringSinks::add)
         sink = null
         sessionDisplay = null
@@ -5434,11 +5507,15 @@ class CarPlayHostActivity : ComponentActivity() {
             )
             oldSink?.let(::closeRetiringSink)
             runOnUiThread {
-                if (!shuttingDown.get() && generation == restartGeneration) {
+                val foreign = !ownsLiveHost()
+                if (!foreign && generation == restartGeneration) {
                     handshakeResetInProgress = false
+                    observeSession(SessionEvent.CLOSED, generation)
                     // The display can rotate again while the old stack is closing. Use the
                     // latest accepted size, and wait for any pending resize to settle first.
                     maybeStartCarPlay()
+                } else {
+                    observeSession(SessionEvent.CLOSED, generation, accepted = false, foreign = foreign)
                 }
             }
         }
@@ -5606,6 +5683,8 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayMediaKeys.detach(oldController)
         CarPlayBackgroundSession.clear(oldController)
         controller = null
+        activeAirPlaySession = null
+        observeSession(SessionEvent.STOP, restartGeneration - 1)
         oldSink?.let(retiringSinks::add)
         sink = null
         sessionDisplay = null
@@ -5905,7 +5984,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun onScreenStreamStateChanged(generation: Int, type: Int, active: Boolean) {
         runOnUiThread {
-            if (shuttingDown.get() || generation != restartGeneration) return@runOnUiThread
+            if (!ownsLiveHost() || generation != restartGeneration) return@runOnUiThread
             if (type == SCREEN_TYPE_MAIN) scalingWatchdog.reset()
             if (active) {
                 activeScreenStreamTypes.add(type)
@@ -6327,6 +6406,9 @@ internal data class CarPlaySessionDisplay(
 /** Process-local hand-off for keeping the CarPlay session alive while no Activity is visible. */
 internal object CarPlayBackgroundSession {
     @Volatile var active = false
+    @Volatile var stopEpoch = 0L
+        private set
+    @Synchronized fun acceptsStart(epoch: Long): Boolean = !stopping && epoch == stopEpoch
     private var stopAction: (((() -> Unit)) -> Unit)? = null
     private var stopping = false
     private var owner: Any? = null
@@ -6340,6 +6422,7 @@ internal object CarPlayBackgroundSession {
         val action: (((() -> Unit)) -> Unit)?
         synchronized(this) {
             if (stopping) { stopWaiters.add(completion); return }
+            stopEpoch++
             action = stopAction
             if (action != null) { stopping = true; stopWaiters.add(completion) }
         }

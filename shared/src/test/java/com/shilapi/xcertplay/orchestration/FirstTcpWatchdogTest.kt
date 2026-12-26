@@ -111,11 +111,12 @@ class FirstTcpWatchdogTest {
     @Test fun tcpClosedBeforeEstablishedRearmsTimeout() {
         val watch = watchdog()
         watch.startSessionSent(0)
-        assertTrue(watch.accepted(event()))
+        val connection = event()
+        assertTrue(watch.accepted(connection))
         // Initially cancel() was called on accept
         assertNull(deadline)
         // TCP closes abruptly before session established (e.g. ECONNRESET)
-        watch.onTcpClosedBeforeEstablished(graceMillis = 5_000)
+        watch.onTcpClosedBeforeEstablished(connection, graceMillis = 5_000)
         assertEquals(now + 5_000L, deadline)
         now += 5_000L
         timer!!()
@@ -126,11 +127,50 @@ class FirstTcpWatchdogTest {
     @Test fun establishedSessionIgnoresTcpClosedBeforeEstablished() {
         val watch = watchdog()
         watch.startSessionSent(0)
-        assertTrue(watch.accepted(event()))
+        val connection = event()
+        assertTrue(watch.accepted(connection))
         assertTrue(watch.sessionEstablished())
-        watch.onTcpClosedBeforeEstablished(graceMillis = 5_000)
+        watch.onTcpClosedBeforeEstablished(connection, graceMillis = 5_000)
         assertNull(deadline)
         assertEquals(0, failures)
+    }
+
+    @Test fun bothCloseOrdersRearmOnceAfterLastRealConnectionEvenWithIdenticalTimestamps() {
+        for (olderFirst in listOf(true, false)) {
+            val watch = watchdog()
+            watch.startSessionSent(0)
+            val a = event()
+            val b = event()
+            assertEquals(a, b) // Identity must not depend on timestamp resolution.
+            assertTrue(watch.accepted(a))
+            assertTrue(watch.accepted(b))
+            val first = if (olderFirst) a else b
+            val last = if (olderFirst) b else a
+            watch.onTcpClosedBeforeEstablished(first)
+            watch.onTcpClosedBeforeEstablished(first)
+            watch.onTcpClosedBeforeEstablished(event())
+            assertNull(deadline)
+            watch.onTcpClosedBeforeEstablished(last)
+            val grace = timer
+            assertEquals(now + 5_000L, deadline)
+            watch.onTcpClosedBeforeEstablished(last)
+            assertSame(grace, timer)
+            watch.terminate()
+        }
+    }
+
+    @Test fun unknownCloseCannotReplaceInitialTimeoutOrReviveAStoppedListener() {
+        val watch = watchdog()
+        watch.startSessionSent(0)
+        val full = timer
+        watch.onTcpClosedBeforeEstablished(event(internal = true))
+        watch.onTcpClosedBeforeEstablished(event(AirPlayListenerIdentity(7)))
+        assertSame(full, timer)
+        val connected = event()
+        assertTrue(watch.accepted(connected))
+        assertTrue(watch.terminate())
+        watch.onTcpClosedBeforeEstablished(connected)
+        assertNull(deadline)
     }
 
     @Test fun cancelledFullEarlyAndGraceCallbacksCannotShortenNewGracePeriod() {
@@ -145,8 +185,9 @@ class FirstTcpWatchdogTest {
         )
         watch.startSessionSent(0)
         repeat(2) {
-            assertTrue(watch.accepted(event()))
-            watch.onTcpClosedBeforeEstablished()
+            val connection = event()
+            assertTrue(watch.accepted(connection))
+            watch.onTcpClosedBeforeEstablished(connection)
         }
         assertEquals(4, timers.size)
         timers.dropLast(1).forEach { it() }
@@ -160,8 +201,9 @@ class FirstTcpWatchdogTest {
 
     @Test fun startAfterEarlyTcpCloseSupersedesPriorGraceTimer() {
         val watch = watchdog()
-        assertTrue(watch.accepted(event()))
-        watch.onTcpClosedBeforeEstablished()
+        val connection = event()
+        assertTrue(watch.accepted(connection))
+        watch.onTcpClosedBeforeEstablished(connection)
         val grace = timer!!
         watch.startSessionSent(0)
         assertEquals(30_000L, deadline)
@@ -193,8 +235,15 @@ class FirstTcpWatchdogTest {
         assertFalse(watch.accepted(event(internal = true)))
         assertFalse(watch.accepted(event(AirPlayListenerIdentity(7))))
         scheduled[1].second()
-        assertTrue(watch.accepted(event()))
-        watch.onTcpClosedBeforeEstablished()
+        val a = event()
+        val b = event()
+        assertTrue(watch.accepted(a))
+        assertTrue(watch.accepted(b))
+        val beforeClose = comparison.checked
+        watch.onTcpClosedBeforeEstablished(a)
+        assertEquals(beforeClose, comparison.checked)
+        watch.onTcpClosedBeforeEstablished(b)
+        assertEquals(beforeClose + 1L, comparison.checked)
         assertEquals(5_000L, scheduled.last().first)
         scheduled.first().second()
         assertFalse(watch.terminated)
@@ -215,10 +264,11 @@ class FirstTcpWatchdogTest {
         assertEquals(2, samples)
 
         val completed = create()
-        assertTrue(completed.accepted(event()))
+        val accepted = event()
+        assertTrue(completed.accepted(accepted))
         completed.startSessionSent(0)
         assertTrue(completed.sessionEstablished())
-        completed.onTcpClosedBeforeEstablished()
+        completed.onTcpClosedBeforeEstablished(accepted)
         assertTrue(completed.terminate())
         assertFalse(completed.accepted(event()))
         assertEquals(5, scheduled.size)

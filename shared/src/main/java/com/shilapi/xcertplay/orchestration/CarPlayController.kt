@@ -2229,15 +2229,16 @@ class CarPlayController(
 
             override fun onSessionEnded(session: AirPlaySession) {
                 if (isStaleWirelessRun(generation)) return
+                session.tcpAcceptance?.let { watchdog.onTcpClosedBeforeEstablished(it) }
+                // Multiple control sockets can share the listener. An older reader finishing
+                // teardown must not restore Bluetooth or clear a replacement's proof and UI.
+                if (activeSession !== session) return
                 // Issue #343: turn Bluetooth back on if this session disabled it.
                 if (autoBtDisabled.compareAndSet(true, false)) {
                     runCatching { BluetoothAdapter.getDefaultAdapter()?.enable() }
                     wirelessDiagnostic("autoBtDisconnect=restored (wireless session ended)")
                 }
                 wirelessDiagnostic("AirPlay session ended activeSessionPresent=${activeSession != null}")
-                if (activeSession == null) {
-                    watchdog.onTcpClosedBeforeEstablished()
-                }
                 wirelessConnectionProof.end(generation, session)
                 sessionListener.onSessionEnded(session)
             }

@@ -3,7 +3,10 @@
 
 mod guards;
 mod retry;
+mod session;
 mod tcp;
+
+pub use session::session_step;
 
 /// Recovery ABI 1: Kotlin supplies pre-event state, never its own decision.
 /// Results are policy-specific, with -1 reserved for invalid input.
