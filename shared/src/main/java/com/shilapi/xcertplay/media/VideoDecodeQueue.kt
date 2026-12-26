@@ -18,7 +18,13 @@ internal sealed interface VideoJob {
         val arrivalNanos: Long = 0L,
         val touchSentNs: Long = 0L,
         val firstSubmission: FirstFrameSubmission? = null,
-    ) : VideoJob
+    ) : VideoJob {
+        fun isOverAge(nowNs: Long, maxAgeNs: Long): Boolean {
+            val stale = nowNs - receivedNs > maxAgeNs
+            MediaShadow.video?.check(21, if (stale) 1L else 0L, a = nowNs, b = receivedNs, c = maxAgeNs)
+            return stale
+        }
+    }
     data class SurfaceChanged(val surface: Surface?) : VideoJob
     /** Stop rendering to a surface that is going away; completes [request] once the codec has let go. */
     data class DetachSurface(val request: SurfaceDetachRequest) : VideoJob
@@ -41,14 +47,23 @@ internal class VideoReferenceChain {
     fun reset() { needsKeyFrame = true }
     /** A frame dropped upstream (e.g. the decrypt queue) breaks the chain just the same. */
     fun onReferenceLost() { needsKeyFrame = true }
-    fun accepts(bytes: ByteArray, codec: VideoCodec): Boolean =
-        !needsKeyFrame || MediaCodecSupport.isRandomAccess(bytes, codec)
+    fun accepts(bytes: ByteArray, codec: VideoCodec): Boolean {
+        // Only scan when the chain is broken, and never pass picture data to the observer.
+        val needsKey = needsKeyFrame
+        val randomAccess = needsKey && MediaCodecSupport.isRandomAccess(bytes, codec)
+        val accepted = !needsKey || randomAccess
+        MediaShadow.video?.check(
+            22, if (accepted) 1L else 0L,
+            flags = (if (needsKey) 1 else 0) or (if (randomAccess) 2 else 0),
+        )
+        return accepted
+    }
     fun onQueued() { needsKeyFrame = false }
 }
 
 /** Limit latency and memory without ever dropping a reference frame silently. */
 internal class VideoDecodeQueue(
-    // Wi-Fi delivers frames in bursts after a radio gap; the decoder's 250 ms age check bounds latency.
+    // Wi-Fi delivers frames in bursts after a radio gap. The decoder also checks frame age.
     private val maxFrames: Int = 60,
     private val maxBytes: Int = 8 * 1024 * 1024,
 ) {
@@ -60,13 +75,24 @@ internal class VideoDecodeQueue(
 
     fun offer(job: VideoJob): Unit = lock.withLock {
         if (job is VideoJob.Frame) {
-            if (pendingFrames >= maxFrames || pendingBytes + job.nalus.size > maxBytes) {
+            val overflow = pendingFrames >= maxFrames || pendingBytes + job.nalus.size > maxBytes
+            val oversized = job.nalus.size > maxBytes
+            MediaShadow.video?.check(
+                20, when {
+                    oversized -> 2L
+                    overflow -> 1L
+                    else -> 0L
+                },
+                flags = maxBytes, a = pendingFrames.toLong(), b = maxFrames.toLong(),
+                c = pendingBytes, d = job.nalus.size.toLong(),
+            )
+            if (overflow) {
                 discardFrames()
                 jobs.addLast(VideoJob.Resync)
                 available.signal()
             }
             // An oversized frame is an unusable reference chain, not retained in the queue.
-            if (job.nalus.size > maxBytes) return
+            if (oversized) return
             pendingFrames++
             pendingBytes += job.nalus.size
         }

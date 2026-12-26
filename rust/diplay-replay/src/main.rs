@@ -18,6 +18,24 @@ fn replay(input: impl BufRead) -> Result<(), Box<dyn std::error::Error>> {
             .split_whitespace()
             .collect();
         match fields.as_slice() {
+            ["media", kind, flags, a, b, c, d, expected] => {
+                let result = diplay_core::media_decision(
+                    kind.parse()?,
+                    flags.parse()?,
+                    a.parse()?,
+                    b.parse()?,
+                    c.parse()?,
+                    d.parse()?,
+                );
+                if result < 0 || result != expected.parse::<i64>()? {
+                    return Err(format!(
+                        "media mismatch at line {}: expected {expected}, got {result}",
+                        index + 1
+                    )
+                    .into());
+                }
+                println!("media kind={kind} result={result}");
+            }
             ["session", state, event, generation, token, flags, expected] => {
                 let result = session_step(
                     state.parse()?,
@@ -79,6 +97,12 @@ fn replay(input: impl BufRead) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_and_link_metadata_match() {
+        replay(&include_bytes!("../../media-cases.txt")[..]).unwrap();
+        assert!(replay(&b"media 62 0 1 2 0 0 1"[..]).is_err());
+    }
+
     use super::*;
 
     #[test]

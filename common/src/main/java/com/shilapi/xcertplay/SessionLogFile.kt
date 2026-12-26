@@ -34,6 +34,15 @@ internal class SessionLogFile(val file: File) : Closeable {
         }
         Unit
     }
+    /** The last snapshot and close share the writer lock so delayed entries cannot follow it. */
+    fun finish(lastEntry: String) = synchronized(lock) {
+        try {
+            append(lastEntry)
+        } finally {
+            closed = true
+        }
+    }
+
     private fun rotate() {
         if (!file.exists() || file.length() == 0L) return
         for (index in ARCHIVE_NAMES.lastIndex downTo 1) {

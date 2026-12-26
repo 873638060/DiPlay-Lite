@@ -3,6 +3,20 @@
 use std::ffi::c_void;
 
 #[no_mangle]
+pub extern "system" fn Java_com_shilapi_xcertplay_media_PolicyBindings_decide(
+    _: *mut c_void,
+    _: *mut c_void,
+    kind: i32,
+    flags: i32,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+) -> i64 {
+    core_logic::media_decision(kind, flags, a, b, c, d)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_shilapi_xcertplay_orchestration_SessionBindings_step(
     _: *mut c_void,
     _: *mut c_void,

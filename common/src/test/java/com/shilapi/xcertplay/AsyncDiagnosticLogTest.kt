@@ -5,6 +5,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsyncDiagnosticLogTest {
+    @Test fun finalCountersAreRedactedAndCannotBeFollowedByStaleQueuedEntries() {
+        val folder = Files.createTempDirectory("diplay-finish-log").toFile()
+        val log = SessionLogFile(folder.resolve("last.log"))
+        try {
+            log.reset("short session")
+            AsyncDiagnosticLog.append(log, "rustMedia=v1 domain=video checked=1 diff=0")
+            val entries = listOf("navigation", "video", "touch", "link").map {
+                "rustMedia=v1 domain=$it checked=2 diff=0"
+            }
+            log.finish((entries + "token=private-token" + "Activity destroyed").joinToString("\n"))
+            AsyncDiagnosticLog.append(log, "late")
+            log.finish("second close")
+            assertTrue(AsyncDiagnosticLog.awaitIdle(2_000))
+            val lines = log.file.readLines()
+            assertEquals(entries + "Activity destroyed", lines.takeLast(5))
+            assertFalse(lines.any { it.contains("private-token") })
+        } finally {
+            log.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun queuedEvidenceIsRedactedAndTimestampedBeforeUsingItsCapturedFileTarget() {
         val folder = Files.createTempDirectory("diplay-async-log").toFile()
         val old = SessionLogFile(folder.resolve("old.log"))

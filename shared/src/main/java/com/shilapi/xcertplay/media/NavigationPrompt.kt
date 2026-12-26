@@ -1,13 +1,38 @@
 package com.shilapi.xcertplay.media
 
+// Scalar snapshots shared with diplay-core/navigation.rs. All payloads stay on the audio worker.
+private const val OFFER = 1
+private const val REPAIR = 2
+private const val FLUSH = 3
+private const val EMIT = 4
+private const val CONCEAL = 5
+private const val DEADLINE = 6
+private const val DRAIN = 7
+private const val RECENT_LOSS = 8
+
+private fun Boolean.asDecision() = if (this) 1L else 0L
+
 /** Shared teardown signal. The audio worker owns all AudioTrack and decoder operations. */
 internal class PromptTail {
     @Volatile private var startNs: Long? = null
     val ending get() = startNs != null
     fun finish(now: Long) { startNs = now }
-    fun expired(now: Long) = startNs?.let { now - it >= 480_000_000L } == true
-    fun finished(now: Long, empty: Boolean, pendingBytes: Long): Boolean =
-        expired(now) || (empty && pendingBytes == 0L && startNs?.let { now - it >= 40_000_000L } == true)
+    fun expired(now: Long): Boolean {
+        // The worker also polls this method for ordinary playback. Only observe an armed tail.
+        val elapsed = now - (startNs ?: return false)
+        val expired = elapsed >= 480_000_000L
+        MediaShadow.navigation?.check(DEADLINE, expired.asDecision(), a = elapsed)
+        return expired
+    }
+
+    fun finished(now: Long, empty: Boolean, pendingBytes: Long): Boolean {
+        if (expired(now)) return true
+        val elapsed = now - (startNs ?: return false)
+        val drained = empty && pendingBytes == 0L && elapsed >= 40_000_000L
+        MediaShadow.navigation?.check(DRAIN, drained.asDecision(), flags = if (empty) 1 else 0,
+            a = elapsed, b = pendingBytes)
+        return drained
+    }
 }
 
 /** Hold just one authenticated payload for a reversed pair. No waiting on in-order packets or bursts of loss. */
@@ -29,7 +54,11 @@ internal class PromptOrder<T : Any>(
 
     fun offer(seq: Int, item: T, now: Long) {
         if (pending != null) {
-            if (seq == expected && now - heldAt <= holdNs) {
+            val elapsed = now - heldAt
+            val repair = seq == expected && elapsed <= holdNs
+            MediaShadow.navigation?.check(REPAIR, repair.asDecision(), a = expected.toLong(),
+                b = seq.toLong(), c = elapsed, d = holdNs)
+            if (repair) {
                 emit(seq, item)
                 repaired++
                 flush(now, ending = true)
@@ -38,34 +67,52 @@ internal class PromptOrder<T : Any>(
             flush(now, ending = true)
         }
         val delta = if (expected == -1) 0 else (seq - expected) and 0xffff
-        when (delta) {
-            1 -> {
+        val action = when (delta) {
+            1 -> HOLD
+            in 0xffc0..0xffff -> DUPLICATE
+            else -> DELIVER
+        }
+        MediaShadow.navigation?.check(OFFER, action, a = expected.toLong(), b = seq.toLong())
+        when (action) {
+            HOLD -> {
                 pending = item
                 pendingSeq = seq
                 heldAt = now
             }
-            in 0xffc0..0xffff -> duplicates++
+            DUPLICATE -> duplicates++
             else -> emit(seq, item)
         }
     }
 
     fun flush(now: Long, ending: Boolean = false) {
         val item = pending ?: return
-        if (!ending && now - heldAt < holdNs) return
+        val elapsed = now - heldAt
+        val release = ending || elapsed >= holdNs
+        MediaShadow.navigation?.check(FLUSH, release.asDecision(), flags = if (ending) 1 else 0,
+            a = elapsed, b = holdNs)
+        if (!release) return
         pending = null
         emit(pendingSeq, item)
     }
 
     private fun emit(seq: Int, item: T) {
-        if (expected >= 0) {
-            val gap = (seq - expected) and 0xffff
-            if (gap in 1..0x7fff) {
-                missing += gap
-                onGap(gap)
-            }
+        val prior = expected
+        val delta = if (prior < 0) 0 else (seq - prior) and 0xffff
+        val gap = if (delta in 1..0x7fff) delta else 0
+        if (gap > 0) {
+            missing += gap
+            onGap(gap)
         }
         expected = (seq + 1) and 0xffff
+        MediaShadow.navigation?.check(EMIT, (gap.toLong() shl 16) or expected.toLong(),
+            a = prior.toLong(), b = seq.toLong())
         deliver(item)
+    }
+
+    private companion object {
+        const val DELIVER = 0L
+        const val HOLD = 1L
+        const val DUPLICATE = 2L
     }
 }
 
@@ -91,12 +138,15 @@ internal class PromptGapConcealer {
     }
 
     fun conceal(missingPackets: Int, emit: (ByteArray, Int) -> Unit): Int {
-        if (missingPackets <= 0 || lastLength < 2) return 0
-        val count = minOf(missingPackets, MAX_CONCEAL_PACKETS)
         val length = lastLength
+        val count = if (missingPackets <= 0 || length < 2) 0 else minOf(missingPackets, MAX_CONCEAL_PACKETS)
+        val shortGap = missingPackets <= SHORT_GAP_MAX_PACKETS
+        MediaShadow.navigation?.check(CONCEAL, (count.toLong() shl 1) or (count > 0 && shortGap).asDecision(),
+            a = missingPackets.toLong(), b = length.toLong())
+        if (count == 0) return 0
         if (workBuffer.size < length) workBuffer = ByteArray(length)
         if (silenceBuffer.size < length) silenceBuffer = ByteArray(length)
-        if (missingPackets <= SHORT_GAP_MAX_PACKETS) {
+        if (shortGap) {
             for (index in 0 until count) {
                 when (index) {
                     0 -> {
@@ -158,5 +208,12 @@ internal class PromptLossWindow {
 
     fun snapshot(): Pair<Int, Int> = totalMissing.get() to totalConcealed.get()
 
-    fun active(nowMs: Long) = lastMs?.let { nowMs - it in 0L until 30_000L } == true
+    fun active(nowMs: Long): Boolean {
+        val last = lastMs
+        val elapsed = if (last == null) 0L else nowMs - last
+        val active = last != null && elapsed in 0L until 30_000L
+        MediaShadow.navigation?.check(RECENT_LOSS, active.asDecision(), flags = if (last != null) 1 else 0,
+            a = elapsed)
+        return active
+    }
 }

@@ -1,5 +1,7 @@
 package com.shilapi.xcertplay.transport
 
+import com.shilapi.xcertplay.media.MediaShadow
+
 import java.io.ByteArrayOutputStream
 import java.util.ArrayDeque
 
@@ -407,7 +409,10 @@ class Iap2LinkEngine(
         while (unacknowledged.isNotEmpty()) {
             val first = unacknowledged.first()
             val distance = sequenceDistance(first.sequence, lastSentAcknowledged)
-            if (distance > 0 && distance <= peerSynchronization.maxAcknowledgements + ACK_SLACK) {
+            val waiting = distance > 0 && distance <= peerSynchronization.maxAcknowledgements + ACK_SLACK
+            MediaShadow.link?.check(61, if (waiting) 0L else 1L, a = first.sequence.toLong(),
+                b = acknowledgement.toLong(), c = peerSynchronization.maxAcknowledgements.toLong())
+            if (waiting) {
                 receiveAcknowledgementDeadlineMillis = first.deadlineMillis
                 rearmed = true
                 break
@@ -440,7 +445,10 @@ class Iap2LinkEngine(
 
     private fun handleData(packet: Packet, nowMillis: Long) {
         val distance = sequenceDistance(packet.sequence, lastReceivedInOrder)
-        if (distance == 0 || distance > peerSynchronization.maxOutgoing + ACK_SLACK) {
+        val outside = distance == 0 || distance > peerSynchronization.maxOutgoing + ACK_SLACK
+        MediaShadow.link?.check(60, (distance.toLong() shl 1) or (if (outside) 0L else 1L),
+            a = packet.sequence.toLong(), b = lastReceivedInOrder.toLong(), c = peerSynchronization.maxOutgoing.toLong())
+        if (outside) {
             sendAcknowledgement()
             return
         }

@@ -1,5 +1,7 @@
 package com.shilapi.xcertplay.airplay
 
+import com.shilapi.xcertplay.media.MediaShadow
+
 /**
  * RTSP/HTTP-style request framing for the CarPlay control channel.
  *
@@ -56,8 +58,13 @@ object RtspMessage {
             }
             val bodyStart = headerEndIndex + headerEnd.size
             val contentLength = headers["content-length"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            // A partial message can be retried without earlier requests, but must fit a ByteArray.
+            require(contentLength <= Int.MAX_VALUE - (bodyStart - offset)) { "RTSP message too large" }
+            val remaining = buffer.size - bodyStart
+            val complete = contentLength <= remaining
+            MediaShadow.link?.check(62, if (complete) 1L else 0L, a = remaining.toLong(), b = contentLength.toLong())
+            if (!complete) break
             val bodyEnd = bodyStart + contentLength
-            if (bodyEnd > buffer.size) break
             messages.add(
                 Request(
                     method = requestLine[0],

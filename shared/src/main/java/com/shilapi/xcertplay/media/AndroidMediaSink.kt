@@ -1403,7 +1403,7 @@ private class VideoDecoder(
                             stats.onQueueWait(System.nanoTime() - job.receivedNs)
                             smoothness.input(if (job.arrivalNanos > 0) job.receivedNs - job.arrivalNanos else -1L,
                                 System.nanoTime() - job.receivedNs)
-                            if (System.nanoTime() - job.receivedNs > MAX_FRAME_AGE_NS) {
+                            if (job.isOverAge(System.nanoTime(), MAX_FRAME_AGE_NS)) {
                                 // Dropping compressed input invalidates dependent pictures.
                                 referenceChain.onReferenceLost()
                                 // Keep a live codec, but resume only from a new random-access frame.

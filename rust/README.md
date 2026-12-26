@@ -1,4 +1,4 @@
-# DiPlay Rust 核心 · 会话与恢复对照
+# DiPlay Rust 核心 · 会话、媒体与协议对照
 
 0.3.32 在收包、帧时间统计和单步恢复对照的基础上增加跨事件会话状态机。Rust 用上一次的输出推进下一步，Kotlin 另行记录实际动作和结果。Kotlin 继续执行计时、发包、重连、解码和播放，Rust 对照代码没有平台资源或回调。
 
@@ -6,6 +6,23 @@
 - `diplay-core` 为无平台依赖的纯逻辑，`diplay-jni` 提供 ABI 1 的无状态调用，`diplay-replay` 为电脑端单流回放工具。依赖均在本工作区内。
 - 详细诊断的 `Receive:` 与 `Video timeline stats` 中，`rustShadow=v1` 表示已经加载，`rustChecked` 是本窗口比较次数，`rustDiff` 是不一致次数。`unavailable` 代表加载、版本或符号错误，继续使用 Kotlin。零次检查无法说明结果一致。窗口清零不重置音频序号。
 - 观察到无线长等待不代表扫描就是原因。新旧核心比较需固定手机、网络、视频和音乐设置，另做直连、热点、直连对照。
+
+## 0.3.33 的媒体调度与协议观察
+
+[Rust 规则入口](diplay-core/src/media.rs)接收编号、标志和四个整数。Android 侧保留音频、视频、触点和协议的实际数据，用数字输入核对现有实现。普通构建没有 Rust 原生库。对照构建在开始投屏前加载；若缺少符号或版本不兼容，该进程停用媒体规则对照。网络和认证继续由现有实现处理。
+
+| domain | 编号与 Rust 源码 | 核对点 |
+|---|---|---|
+| navigation | [1–8](diplay-core/src/navigation.rs) | 16 位序号、乱序等待、缺口、掩蔽和收尾 |
+| video | [20–25](diplay-core/src/presentation.rs) | 队列容量、帧年龄、参考帧、突发恢复和接收等待 |
+| touch | [40–41](diplay-core/src/presentation.rs) | 同手势移动合并、触点顺序变化与旧回调 |
+| link | [60–62](diplay-core/src/media.rs) | iAP2 接收序号距离和确认窗口、RTSP 正文是否到齐 |
+
+打开详细日志后查看 `rustMedia=v1 domain=… checked=… diff=…`。累计计数按进程和类别区分，重复记录不能相加。不同类别的采样频率不同。计数在媒体活跃检查、会话结束或页面关闭时输出，不写逐帧日志。每类仅保留首个差异的数值命令，取 `replay=[media …]` 内的内容可单独回放。未出现某类样本时，应保留为未覆盖。无差异无法单独证明触控手感、导航连贯性或端到端性能提升。
+
+[Rust 协议模型](diplay-core/src/protocol/mod.rs)对合成数据验证 iAP2 同步、确认、乱序、重传及 RTSP 增量分帧。模型只保留链路元数据，RTSP 的限长与部分帧超时只用于离线模型。实际接入仅对照表中的三项数值。尚未迁移完整协议执行、认证、配对或媒体编解码。保留 Java 厂商接口，测试使用模拟 Binder 和 Parcel。
+
+[90 组媒体和协议输入](media-cases.txt)采用 `media kind flags a b c d expected`，非法输入或差异会让回放退出并报告行号。对照时注意区分合成回放、宿主机 JNI 测试和真实车机测试。
 
 ## 会话状态机
 
@@ -49,6 +66,7 @@ cargo test --workspace --locked
 cargo build --locked -p diplay-jni
 cargo run --quiet --locked --offline -p diplay-replay < recovery-cases.txt
 cargo run --quiet --locked --offline -p diplay-replay < session-cases.txt
+cargo run --quiet --locked --offline -p diplay-replay < media-cases.txt
 printf 'read 65535 100\nread 2 250000000\nframe 1 10\nframe 33333334 300000010\n' | cargo run --quiet --locked -p diplay-replay
 cd ..
 # Linux host JNI tests. Use the corresponding .dll or .dylib on Windows or macOS.

@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay.airplay
 
+import com.shilapi.xcertplay.media.MediaShadow
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -19,14 +20,24 @@ internal class ScreenPayloadQueue<T : Any>(
 
     fun offer(item: T, timeoutMs: Long?): Boolean = lock.withLock {
         val size = sizeOf(item)
-        if (size !in 0..maxBytes) return false
-        var remaining = timeoutMs?.let(TimeUnit.MILLISECONDS::toNanos)
-        while (!closed && (items.size >= capacity || size > maxBytes - bytes)) {
-            if (remaining == null) changed.await()
-            else if (remaining <= 0) return false
-            else remaining = changed.awaitNanos(remaining)
+        var remaining = if (timeoutMs == null) Long.MAX_VALUE else TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            val full = items.size >= capacity || size > maxBytes - bytes
+            // A zero timeout still allows an immediate offer when there is space.
+            val reject = closed || size !in 0..maxBytes || (full && remaining <= 0)
+            MediaShadow.video?.check(
+                25, when {
+                    reject -> 2L
+                    full -> 1L
+                    else -> 0L
+                },
+                flags = (if (closed) 1 else 0) or (if (remaining <= 0L) 2 else 0),
+                a = capacity.toLong() - items.size, b = maxBytes.toLong(), c = bytes.toLong(), d = size.toLong(),
+            )
+            if (reject) return false
+            if (!full) break
+            if (timeoutMs == null) changed.await() else remaining = changed.awaitNanos(remaining)
         }
-        if (closed) return false
         items.addLast(item)
         bytes += size
         changed.signalAll()

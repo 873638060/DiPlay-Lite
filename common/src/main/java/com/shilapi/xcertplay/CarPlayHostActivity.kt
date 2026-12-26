@@ -96,6 +96,7 @@ import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
 import com.shilapi.xcertplay.orchestration.MfiTarget
 import com.shilapi.xcertplay.orchestration.RecoveryShadow
+import com.shilapi.xcertplay.media.MediaDiagnostics
 import com.shilapi.xcertplay.orchestration.SessionEvent
 import com.shilapi.xcertplay.orchestration.SessionShadow
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
@@ -783,6 +784,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
                 if (sampleNow - lastMediaLivenessMs >= 30_000L) {
                     lastMediaLivenessMs = sampleNow
+                    reportMediaShadow()
                     fun age(last: Long) = if (last < 0) -1L else sampleNow - last
                     appendLog("Media liveness stats visible=$visible videoAgeMs=${age(session.lastVideoRxMs)} " +
                         "audioAgeMs=${age(session.lastAudioRxMs)} controlAgeMs=${age(session.lastControlRxMs)} " +
@@ -1206,6 +1208,7 @@ class CarPlayHostActivity : ComponentActivity() {
             "Host started; MFI target=${mfiTargetLabel(mfiTarget)}; " +
                 "transport=${if (wirelessEnabled) "wireless" else "wired"}",
         )
+        MediaDiagnostics.start()
         val reusedBackgroundSession = adoptBackgroundSession()
         microphoneAvailable = !NavigationMusicProfile.enabled &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -2104,8 +2107,12 @@ class CarPlayHostActivity : ComponentActivity() {
         fallbackVideoView = null
         fallbackVideoBounds = null
         surfaceBaselineView = null
-        sessionLog?.append("Activity destroyed")
-        sessionLog?.close()
+        sessionLog?.finish(buildString {
+            if (LoggingGate.enabled && LoggingGate.detailed) {
+                MediaDiagnostics.report { appendLine(formattedLogLine(it, System.currentTimeMillis())) }
+            }
+            append("Activity destroyed")
+        })
         if (crashDiagnosticLog === sessionLog) crashDiagnosticLog = null
         sessionLog = null
         vpnDeniedDialog?.dismiss()
@@ -4483,6 +4490,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     activeAirPlaySession = null
                     CarPlayBackgroundSession.active = false
                     observeSession(SessionEvent.ENDED, controllerGeneration)
+                    reportMediaShadow()
                     if (menuOpen) {
                         recoveryPendingAfterMenu = true
                         return@runOnUiThread
@@ -5685,6 +5693,7 @@ class CarPlayHostActivity : ComponentActivity() {
         controller = null
         activeAirPlaySession = null
         observeSession(SessionEvent.STOP, restartGeneration - 1)
+        reportMediaShadow()
         oldSink?.let(retiringSinks::add)
         sink = null
         sessionDisplay = null
@@ -6146,6 +6155,12 @@ class CarPlayHostActivity : ComponentActivity() {
             ?.takeIf { it.isNotEmpty() && !it.equals(base, ignoreCase = true) }
             ?: return base
         return "$base\n$detail"
+    }
+
+    private fun reportMediaShadow() {
+        if (LoggingGate.enabled && LoggingGate.detailed && sessionLog != null) {
+            MediaDiagnostics.report(::logRecovery)
+        }
     }
 
     private fun logRecovery(message: String) {
