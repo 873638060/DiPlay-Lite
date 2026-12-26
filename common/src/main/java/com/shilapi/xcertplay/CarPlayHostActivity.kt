@@ -95,6 +95,7 @@ import com.shilapi.xcertplay.orchestration.CarPlayTransport
 import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
 import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.orchestration.RecoveryShadow
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.orchestration.isManualHotspotChannelCompatible
 import com.shilapi.xcertplay.settings.ConnectionSettingsSection
@@ -140,7 +141,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private val siriKey = WheelSiriKey()
     private val siriKeyPresses = WheelKeyPresses()
     private val legacySiriPresses = mutableSetOf<Triple<Int, Int, Int>>()
-    private val startupRetryBudget = WirelessStartupRetryBudget()
+    private val startupRetryBudget = WirelessStartupRetryBudget(RecoveryShadow.create("retry", ::logRecovery))
+    private val reconnectPolicy = ReconnectPolicy(RecoveryShadow.create("reconnect", ::logRecovery))
     // Issue #290: persistent consecutive wireless link-failure streak, restored
     // from prefs so it survives process restarts (the budget above does not).
     private val wirelessLinkFailurePrompt: WirelessLinkFailurePrompt by lazy {
@@ -746,8 +748,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private val themeDiagnostics = ThemeModeDiagnostics()
     private var lastConfiguration: Configuration? = null
     private var activeAirPlaySession: AirPlaySession? = null
-    private val silenceGuard = WirelessSilenceGuard()
-    private val videoDemandGuard = VideoDemandGuard()
+    private val silenceGuard = WirelessSilenceGuard(RecoveryShadow.create("silence", ::logRecovery))
+    private val videoDemandGuard = VideoDemandGuard(RecoveryShadow.create("video", ::logRecovery))
     private var lastMediaLivenessMs = 0L
     private val smoothnessLoad = SmoothnessLoadMonitor()
     private val checkWirelessPicture = object : Runnable {
@@ -816,6 +818,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var startAfterHandshakeReset = false
     private var restartGeneration = 0
     private var reconnectScheduled = false
+    private var pendingLossRetry: Runnable? = null
     private var waitingForWifiGeneration: Int? = null
     private val wifiStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -1680,7 +1683,7 @@ class CarPlayHostActivity : ComponentActivity() {
             if (AdbClusterRouter.enabled(this) && ClusterActivityOutput.hasConfirmedRoute() &&
                 !adbClusterConfigured && controller != null) {
                 ClusterActivityOutput.setStreamActive(false)
-                reconnectAfterLoss("DiLink 4 cluster confirmed; requesting its native stream")
+                reconnectAfterLoss("DiLink 4 cluster confirmed; requesting its native stream", displayRequest = true)
             } else sink?.setSurface(SCREEN_TYPE_ALT, surface)
         }
         updateClusterMapShown()
@@ -1700,7 +1703,7 @@ class CarPlayHostActivity : ComponentActivity() {
             appendLog("Cluster map: display ${display.name} appeared")
             ensureClusterPresentation()
             if (controller != null && !clusterStreamOnDisplay) {
-                reconnectAfterLoss("Cluster display appeared; requesting its stream")
+                reconnectAfterLoss("Cluster display appeared; requesting its stream", displayRequest = true)
             }
         }
         override fun onDisplayRemoved(displayId: Int) = Unit
@@ -4374,6 +4377,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     if (activeAirPlaySession !== session) {
+                        cancelLossRetry()
                         smoothnessLoad.reset()
                         lastMediaLivenessMs = 0L
                         appendLog("Connection stage=airplay-session-active")
@@ -4471,8 +4475,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 // redaction or file IO to spare old head units the collection cost.
                 if (!LoggingGate.accept(message)) return
                 if (DiagnosticRedactor.redact(message) == null) return
-                if (NavigationMusicProfile.enabled && (message.contains(" stats ") ||
-                    message.startsWith("Receive: ") || message.startsWith("RTSP "))) {
+                if (message.contains("rustRecovery=") || (NavigationMusicProfile.enabled && (message.contains(" stats ") ||
+                    message.startsWith("Receive: ") || message.startsWith("RTSP ")))) {
                     if (controllerGeneration != restartGeneration) return
                     AsyncDiagnosticLog.append(diagnosticLog, message)
                     return
@@ -5253,11 +5257,27 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    private fun reconnectAfterLoss(reason: String, startupFailure: WirelessStartupFailure? = null) {
-        if (!CarPlayBackgroundSession.isOwner(this)) return
-        if (menuOpen) recoveryPendingAfterMenu = true
-        if (shuttingDown.get() || menuOpen || handshakeResetInProgress || startupRetryStopped) return
-        if (reconnectScheduled) return
+    private fun mayReconnect(generation: Int): Boolean {
+        val gate = reconnectPolicy.gate(
+            owner = CarPlayBackgroundSession.isOwner(this), current = generation == restartGeneration,
+            menu = menuOpen, stopping = shuttingDown.get(), resetting = handshakeResetInProgress,
+            exhausted = startupRetryStopped, scheduled = reconnectScheduled,
+        )
+        if (gate == ReconnectPolicy.Gate.DEFER_MENU) recoveryPendingAfterMenu = true
+        return gate == ReconnectPolicy.Gate.ALLOW
+    }
+
+    private fun cancelLossRetry() {
+        val pending = pendingLossRetry ?: return
+        mainHandler.removeCallbacks(pending)
+        pendingLossRetry = null
+        reconnectScheduled = false
+    }
+
+    private fun reconnectAfterLoss(
+        reason: String, startupFailure: WirelessStartupFailure? = null, displayRequest: Boolean = false,
+    ) {
+        if (!mayReconnect(restartGeneration)) return
         if (deferReconnectUntilWifiEnabled()) return
         // Issues #143/#144: when the head unit's netd VPN state is wedged (stale fwmark
         // uid/rule rejected with "Invalid argument" / "Device or resource busy" / "No such
@@ -5336,8 +5356,7 @@ class CarPlayHostActivity : ComponentActivity() {
             AirPlayPersistence.saveWirelessRepairPromptShown(this, wirelessLinkFailurePrompt.promptShown)
             if (showPrompt) showWirelessRepairPrompt()
         }
-        val startupDelay = if (startupFailure != null && startupFailure != WirelessStartupFailure.HOTSPOT_CONFIGURATION)
-            startupRetryBudget.nextDelayMillis() else null
+        val startupDelay = startupFailure?.let { startupRetryBudget.nextDelayMillis(it) }
         if (startupFailure != null && startupDelay == null) {
             startupRetryStopped = true
             startupRetryButton?.visibility = View.VISIBLE
@@ -5348,32 +5367,24 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         reconnectScheduled = true
         val generation = restartGeneration
-        val delayMillis = if (startupDelay != null) {
-            startupDelay
-        } else if (reason.contains("AirPlay iAP tunnel", ignoreCase = true)) {
-            IAP_TUNNEL_RECONNECT_DELAY_MILLIS
-        } else {
-            (RECONNECT_DELAY_MILLIS * (1L shl reconnectAttempts.coerceAtMost(4))).coerceAtMost(30_000L)
-        }
+        val delayMillis = startupDelay ?: reconnectPolicy.delayMillis(
+            reconnectAttempts, reason.contains("AirPlay iAP tunnel", ignoreCase = true),
+        )
         reconnectAttempts += 1
         appendLog("$reason; retrying in ${delayMillis}ms generation=$generation startupFailure=$startupFailure startupRetries=${startupRetryBudget.retries}")
-        mainHandler.postDelayed(
-            {
-                // A Wi-Fi broadcast may already have retired this controller and scheduled a new retry.
-                if (generation != restartGeneration) return@postDelayed
-                reconnectScheduled = false
-                if (menuOpen) recoveryPendingAfterMenu = true
-                if (
-                    shuttingDown.get() ||
-                    menuOpen ||
-                    handshakeResetInProgress || startupRetryStopped
-                ) {
-                    return@postDelayed
-                }
+        val retry = object : Runnable {
+            override fun run() {
+                // A phone can reconnect on the same listener before this callback runs.
+                // Never consume the scheduled flag of a newer retry, even within one generation.
+                if (!displayRequest && pendingLossRetry !== this) return
+                if (!displayRequest) pendingLossRetry = null
+                if (generation == restartGeneration) reconnectScheduled = false
+                if (!mayReconnect(generation)) return
                 if (!deferReconnectUntilWifiEnabled()) restartCarPlay("Reconnecting after $reason")
-            },
-            delayMillis,
-        )
+            }
+        }
+        if (!displayRequest) pendingLossRetry = retry
+        mainHandler.postDelayed(retry, delayMillis)
     }
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
@@ -5397,6 +5408,7 @@ class CarPlayHostActivity : ComponentActivity() {
         setConnectionStage(reason)
         Log.i(TAG, "$reason; rebuilding stack at ${size.width}x${size.height}")
         val generation = ++restartGeneration
+        cancelLossRetry()
         handshakeResetInProgress = true
         activeAirPlaySession = null
         waitingForWifiGeneration = null
@@ -5585,6 +5597,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (!shuttingDown.compareAndSet(false, true)) { completion(); return }
         startupRetryBudget.disconnected()
         restartGeneration += 1
+        cancelLossRetry()
         waitingForWifiGeneration = null
         reconnectScheduled = false
         mainHandler.removeCallbacks(applyDisplaySize)
@@ -6056,6 +6069,10 @@ class CarPlayHostActivity : ComponentActivity() {
         return "$base\n$detail"
     }
 
+    private fun logRecovery(message: String) {
+        if (LoggingGate.accept(message)) AsyncDiagnosticLog.append(sessionLog, message)
+    }
+
     private fun appendLog(message: String) {
         val safe = DiagnosticRedactor.redact(message) ?: return
         sessionLog?.append(formattedLogLine(safe, System.currentTimeMillis()))
@@ -6237,7 +6254,6 @@ class CarPlayHostActivity : ComponentActivity() {
         const val LOG_RETENTION_MILLIS = 5 * 60_000L
         const val DISPLAY_CHANGE_DEBOUNCE_MILLIS = 500L
         const val CONFIGURATION_POLL_INTERVAL_MILLIS = 2_000L
-        const val RECONNECT_DELAY_MILLIS = 2_000L
         /** Issue #315: legacy reverse cold start waits this long after reverse exit before restarting the decoder. */
         const val LEGACY_REVERSE_COLD_START_DELAY_MILLIS = 2_500L
         /** Post-exit restore: debounce before the first focus check, then
@@ -6255,7 +6271,6 @@ class CarPlayHostActivity : ComponentActivity() {
         /** Issue #305: automatic wired USB-busy retries allowed before asking for a physical replug. */
         const val WIRED_USB_BUSY_FAILURE_LIMIT = 3
         const val WIRED_USB_STALL_FAILURE_LIMIT = 3
-        const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L
         /**
          * Issue #188 follow-up: a human cannot read and dismiss the system VPN
          * consent dialog faster than this. A quicker CANCELED round-trip means the

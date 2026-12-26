@@ -133,6 +133,99 @@ class FirstTcpWatchdogTest {
         assertEquals(0, failures)
     }
 
+    @Test fun cancelledFullEarlyAndGraceCallbacksCannotShortenNewGracePeriod() {
+        val timers = mutableListOf<() -> Unit>()
+        val watch = FirstTcpWatchdog(
+            listener = identity,
+            schedule = { _, action -> timers.add(action); { } },
+            onTimeout = { failures++ },
+            nowNanos = { 0L },
+            noActivityTimeoutMillis = 12_000,
+            hasPeerActivity = { error("A retired timer must not inspect discovery activity") },
+        )
+        watch.startSessionSent(0)
+        repeat(2) {
+            assertTrue(watch.accepted(event()))
+            watch.onTcpClosedBeforeEstablished()
+        }
+        assertEquals(4, timers.size)
+        timers.dropLast(1).forEach { it() }
+        assertFalse(watch.terminated)
+        assertEquals(0, failures)
+        timers.last()()
+        timers.last()()
+        assertTrue(watch.terminated)
+        assertEquals(1, failures)
+    }
+
+    @Test fun startAfterEarlyTcpCloseSupersedesPriorGraceTimer() {
+        val watch = watchdog()
+        assertTrue(watch.accepted(event()))
+        watch.onTcpClosedBeforeEstablished()
+        val grace = timer!!
+        watch.startSessionSent(0)
+        assertEquals(30_000L, deadline)
+        grace()
+        assertFalse(watch.terminated)
+        timer!!()
+        assertEquals(1, failures)
+    }
+
+    @Test fun hostJniChecksDeadlinesActivityCancellationAndLateEvents() {
+        val comparison = hostRecovery("tcp")
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        var samples = 0
+        var peer = true
+        fun create() = FirstTcpWatchdog(
+            listener = identity,
+            schedule = { delay, action -> scheduled.add(delay to action); { } },
+            onTimeout = { failures++ },
+            nowNanos = { now * 1_000_000L },
+            noActivityTimeoutMillis = 12_000,
+            hasPeerActivity = { samples++; peer },
+            shadow = comparison,
+        )
+        val watch = create()
+        now = 5_000
+        watch.startSessionSent(1_000_000_001L)
+        watch.startSessionSent(2_000_000_000L)
+        assertEquals(listOf(26_001L, 8_001L), scheduled.map { it.first })
+        assertFalse(watch.accepted(event(internal = true)))
+        assertFalse(watch.accepted(event(AirPlayListenerIdentity(7))))
+        scheduled[1].second()
+        assertTrue(watch.accepted(event()))
+        watch.onTcpClosedBeforeEstablished()
+        assertEquals(5_000L, scheduled.last().first)
+        scheduled.first().second()
+        assertFalse(watch.terminated)
+        scheduled.last().second()
+        assertFalse(watch.sessionEstablished())
+        assertFalse(watch.terminate())
+        assertEquals(1, failures)
+        assertEquals(1, samples)
+
+        val early = create()
+        peer = false
+        now = 32_000
+        early.startSessionSent(0)
+        assertEquals(listOf(0L, 0L), scheduled.takeLast(2).map { it.first })
+        scheduled.last().second()
+        assertTrue(early.terminated)
+        assertEquals(2, failures)
+        assertEquals(2, samples)
+
+        val completed = create()
+        assertTrue(completed.accepted(event()))
+        completed.startSessionSent(0)
+        assertTrue(completed.sessionEstablished())
+        completed.onTcpClosedBeforeEstablished()
+        assertTrue(completed.terminate())
+        assertFalse(completed.accepted(event()))
+        assertEquals(5, scheduled.size)
+        assertTrue(comparison.checked >= 18L)
+        assertEquals(0L, comparison.differences)
+    }
+
     @Test fun noActivityTimeoutFiresEarlyWhenPeerShowsNoDiscoveryActivity() {
         val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
         val watch = FirstTcpWatchdog(

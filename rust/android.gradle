@@ -5,9 +5,11 @@ def testLibrary = providers.environmentVariable('DIPLAY_RUST_TEST_LIBRARY').orNu
 if (testLibrary) {
     // Keep this off java.library.path. Robolectric sandboxes use separate class loaders
     // and would otherwise claim the host library before the JNI comparison tests.
-    tasks.withType(Test).configureEach {
-        systemProperty 'diplay.rustTestLibrary', testLibrary
-        inputs.file(testLibrary)
+    [project, rootProject.project(':common')].each { testProject ->
+        testProject.tasks.withType(Test).configureEach {
+            systemProperty 'diplay.rustTestLibrary', testLibrary
+            inputs.file(testLibrary)
+        }
     }
 }
 if (!shadow) return

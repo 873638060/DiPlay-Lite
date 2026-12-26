@@ -1,0 +1,53 @@
+# Fixed pre-event snapshots. Columns: recovery kind flags now a b c d expected
+# Retry delays (ms) shifted by three bits, plus post-event attempt count.
+recovery 1 0 0 0 0 0 0 16001
+recovery 1 0 0 1 0 0 0 32002
+recovery 1 0 0 2 0 0 0 64003
+recovery 1 0 0 3 0 0 0 128004
+recovery 1 0 0 4 0 0 0 240005
+recovery 1 0 0 5 0 0 0 5
+recovery 1 1 0 2 0 0 0 2
+recovery 2 0 100 2 0 0 0 10
+recovery 2 1 200 2 0 0 0 2
+recovery 3 1 60099 2 100 0 0 2
+recovery 3 1 60100 2 100 0 0 8
+recovery 3 0 60100 2 100 0 0 2
+recovery 4 0 0 2 0 0 0 2
+recovery 5 0 0 2 0 0 0 0
+# Silence: arm, wait, two probes, restart, cooldown, fresh traffic.
+recovery 10 0 0 0 -1 0 -1 48003
+recovery 10 1 5999 0 0 6000 -1 0
+recovery 10 1 6000 0 0 6000 -1 20001
+recovery 10 3 8500 0 0 8500 -1 20001
+recovery 10 5 11000 0 0 11000 -1 720002
+recovery 10 5 100999 0 0 90000 11000 0
+recovery 10 5 101000 0 0 90000 11000 720002
+recovery 10 7 110000 109000 0 102000 101000 48003
+# Touch: arm, duplicate, probe twice, report only, cancel on received picture.
+recovery 20 0 0 -1 0 0 0 32003
+recovery 20 1 1 0 0 0 0 0
+recovery 21 1 4000 0 0 4000 0 32001
+recovery 21 3 8000 0 0 8000 0 32001
+recovery 21 5 12000 0 0 12000 0 720004
+recovery 21 3 8000 8 0 8000 0 5
+# TCP: two timers, peer traffic, stale full and early timers, grace, established, stopped.
+recovery 30 0 4000000000 0 30000 0 0 26001
+recovery 31 0 4000000000 0 30000 12000 0 8001
+recovery 37 66 0 0 0 0 0 0
+recovery 32 18 0 0 0 0 0 1
+recovery 32 50 0 0 0 0 0 0
+recovery 35 6 0 5000 0 0 0 5001
+recovery 36 2 0 0 2 0 0 0
+recovery 37 2 0 0 2 0 0 0
+recovery 36 2 0 2 2 0 0 1
+recovery 33 6 0 0 0 0 0 1
+recovery 34 14 0 0 0 0 0 1
+recovery 33 3 0 0 0 0 0 0
+# Reconnect: owner, stale generation, menu, stop, pending, backoff, tunnel.
+recovery 40 3 0 0 0 0 0 3
+recovery 40 1 0 0 0 0 0 0
+recovery 40 7 0 0 0 0 0 1
+recovery 40 11 0 0 0 0 0 2
+recovery 40 67 0 0 0 0 0 2
+recovery 41 0 0 5 0 0 0 30000
+recovery 41 1 0 2 0 0 0 15000

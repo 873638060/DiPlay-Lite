@@ -1,5 +1,39 @@
-//! Deterministic media observations. No wall clock, I/O, Android state or payloads.
+//! Deterministic media and recovery policies. No wall clock, I/O, Android state or payloads.
 #![forbid(unsafe_code)]
+
+mod guards;
+mod retry;
+mod tcp;
+
+/// Recovery ABI 1: Kotlin supplies pre-event state, never its own decision.
+/// Results are policy-specific, with -1 reserved for invalid input.
+pub fn recovery(kind: i32, flags: i32, now: i64, a: i64, b: i64, c: i64, d: i64) -> i64 {
+    match kind {
+        0 if (flags, now, a, b, c, d) == (0, 0, 0, 0, 0, 0) => 1,
+        1..=9 => retry::decide(kind, flags, now, a, b, c, d),
+        10..=29 => guards::decide(kind, flags, now, a, b, c, d),
+        30..=39 => tcp::decide(kind, flags, now, a, b, c, d),
+        // Owner, generation, menu, stopping, resetting, exhausted and already scheduled.
+        40 if (0..=127).contains(&flags) && (now, a, b, c, d) == (0, 0, 0, 0, 0) => {
+            if flags & 3 != 3 {
+                0
+            } else if flags & 4 != 0 {
+                1
+            } else if flags & 0x78 != 0 {
+                2
+            } else {
+                3
+            }
+        }
+        // An iAP tunnel needs a fixed recovery period. Other losses use bounded backoff.
+        41 if a >= 0 && (now, b, c, d) == (0, 0, 0, 0) => match flags {
+            0 => [2_000, 4_000, 8_000, 16_000, 30_000][a.min(4) as usize],
+            1 => 15_000,
+            _ => -1,
+        },
+        _ => -1,
+    }
+}
 
 pub const LONG_READ_NS: i64 = 250_000_000;
 
@@ -51,6 +85,22 @@ pub fn frame_excess(source_prev: i64, source: i64, arrival_prev: i64, arrival: i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_gate_and_delay_boundaries() {
+        assert_eq!(recovery(0, 0, 0, 0, 0, 0, 0), 1);
+        assert_eq!(recovery(40, 3, 0, 0, 0, 0, 0), 3);
+        for mask in [8, 16, 32, 64] {
+            assert_eq!(recovery(40, mask | 3, 0, 0, 0, 0, 0), 2);
+            assert_eq!(recovery(40, mask | 7, 0, 0, 0, 0, 0), 1);
+            assert_eq!(recovery(40, mask | 5, 0, 0, 0, 0, 0), 0);
+        }
+        assert_eq!(recovery(41, 1, 0, i64::MAX, 0, 0, 0), 15_000);
+        assert_eq!(recovery(41, 0, 0, i64::MAX, 0, 0, 0), 30_000);
+        assert_eq!(recovery(41, 0, 0, -1, 0, 0, 0), -1);
+        assert_eq!(recovery(40, 128, 0, 0, 0, 0, 0), -1);
+        assert_eq!(recovery(42, 0, 0, 0, 0, 0, 0), -1);
+    }
 
     #[test]
     fn first_packet_wrap_duplicate_and_long_read() {

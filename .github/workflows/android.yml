@@ -66,7 +66,7 @@ jobs:
             cargo build -p diplay-jni --locked --offline
           )
           export DIPLAY_RUST_TEST_LIBRARY="$PWD/rust/target/debug/libdiplay_core.so"
-          ./gradlew --no-configuration-cache -PdiplayRustShadow=true :shared:testDebugUnitTest :mobile:assembleDebug
+          ./gradlew --no-configuration-cache -PdiplayRustShadow=true :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleDebug
           for abi in arm64-v8a armeabi-v7a; do
             unzip -p mobile/build/outputs/apk/debug/mobile-debug.apk "lib/$abi/libdiplay_core.so" > /dev/null
           done

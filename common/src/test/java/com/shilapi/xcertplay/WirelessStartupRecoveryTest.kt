@@ -55,6 +55,24 @@ class WirelessStartupRecoveryTest {
         assertEquals(1, ReflectionHelpers.getField<Int>(activity, "reconnectAttempts"))
     }
 
+    @Test fun staleTimerDoesNotReleaseAnotherGenerationsPendingRetry() {
+        report()
+        ReflectionHelpers.setField(activity, "restartGeneration", 1)
+        ReflectionHelpers.setField(activity, "menuOpen", true)
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(2_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertTrue(ReflectionHelpers.getField(activity, "reconnectScheduled"))
+        assertFalse(ReflectionHelpers.getField(activity, "recoveryPendingAfterMenu"))
+    }
+
+    @Test fun ownerHandoffWhileWaitingDoesNotQueueRecoveryForTheOldMenu() {
+        report()
+        ReflectionHelpers.setField(CarPlayBackgroundSession, "owner", Any())
+        ReflectionHelpers.setField(activity, "menuOpen", true)
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(2_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertFalse(ReflectionHelpers.getField(activity, "reconnectScheduled"))
+        assertFalse(ReflectionHelpers.getField(activity, "recoveryPendingAfterMenu"))
+    }
+
     @Test fun exhaustedBudgetStopsAutomaticRecoveryAndExposesRetry() {
         repeat(6) { generation ->
             ReflectionHelpers.setField(activity, "restartGeneration", generation)

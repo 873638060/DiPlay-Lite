@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.airplay.AirPlaySession
+import com.shilapi.xcertplay.airplay.AirPlaySessionListener
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.media.AndroidMediaSink
 import com.shilapi.xcertplay.orchestration.CarPlayController
@@ -104,6 +105,30 @@ class CarPlayWifiRecoveryTest {
         assertNull(field<Int?>("waitingForWifiGeneration"))
         assertEquals(1, controllers.constructed().size)
         finishTeardown()
+    }
+
+    @Test fun restoredSessionInvalidatesOldRetryEvenWhenItsControllerHasNotChanged() {
+        startActiveSession()
+        val listener = ReflectionHelpers.callInstanceMethod<AirPlaySessionListener>(
+            activity, "createSessionListener", ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+        )
+        listener.onTransportError("first loss")
+        val oldCallback = field<Runnable>("pendingLossRetry")
+        assertTrue(field<Boolean>("reconnectScheduled"))
+        listener.onSessionActive(mock(AirPlaySession::class.java))
+        assertFalse(field<Boolean>("reconnectScheduled"))
+        assertNull(field<Runnable?>("pendingLossRetry"))
+        listener.onTransportError("second loss")
+        val nextCallback = field<Runnable>("pendingLossRetry")
+        assertNotSame(oldCallback, nextCallback)
+        oldCallback.run()
+        assertTrue(field<Boolean>("reconnectScheduled"))
+        assertSame(nextCallback, field<Runnable>("pendingLossRetry"))
+        assertEquals(0, field<Int>("restartGeneration"))
+        listener.onSessionActive(mock(AirPlaySession::class.java))
+        shadowOf(Looper.getMainLooper()).idleFor(2_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertEquals(0, field<Int>("restartGeneration"))
+        assertEquals(1, controllers.constructed().size)
     }
 
     @Test fun staleOwnerOtherTransportAndExhaustedBudgetDoNotRestart() {
