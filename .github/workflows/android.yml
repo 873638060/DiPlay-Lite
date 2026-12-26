@@ -52,3 +52,21 @@ jobs:
           ./gradlew --no-configuration-cache :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest \
             :mobile:lintDebug :home:lintDebug :maphost:lintDebug \
             :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug
+
+      - name: Check the Rust core and both Android targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          (
+            cd rust
+            cargo fmt --all --check
+            cargo clippy --workspace --locked --offline --all-targets -- -D warnings
+            cargo test --workspace --locked --offline
+            cargo build -p diplay-jni --locked --offline
+          )
+          export DIPLAY_RUST_TEST_LIBRARY="$PWD/rust/target/debug/libdiplay_core.so"
+          ./gradlew --no-configuration-cache -PdiplayRustShadow=true :shared:testDebugUnitTest :mobile:assembleDebug
+          for abi in arm64-v8a armeabi-v7a; do
+            unzip -p mobile/build/outputs/apk/debug/mobile-debug.apk "lib/$abi/libdiplay_core.so" > /dev/null
+          done
