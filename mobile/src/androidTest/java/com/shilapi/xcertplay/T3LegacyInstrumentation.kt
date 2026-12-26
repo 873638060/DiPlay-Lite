@@ -9,13 +9,12 @@ import org.junit.runner.Request
 import org.junit.runner.notification.Failure
 import org.junit.runner.notification.RunListener
 
-/** Avoids AndroidJUnitRunner's desugared constructor before KitKat installs secondary DEX files. */
+/** Lite runs on API 23+ with native multidex. Keep the legacy test selection and status format. */
 class T3LegacyInstrumentation : Instrumentation() {
     private var testClass: String? = null
     override fun onCreate(arguments: Bundle?) {
         testClass = arguments?.getString("class")
         super.onCreate(arguments)
-        androidx.multidex.MultiDex.installInstrumentation(context, targetContext)
         InstrumentationRegistry.registerInstance(this, arguments ?: Bundle())
         start()
     }

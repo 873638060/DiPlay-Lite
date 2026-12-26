@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           ./gradlew --no-configuration-cache :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest \
             :mobile:lintDebug :home:lintDebug :maphost:lintDebug \
-            :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug
+            :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug :mobile:compileDebugAndroidTestKotlin
 
       - name: Check the Rust core and both Android targets
         shell: bash
