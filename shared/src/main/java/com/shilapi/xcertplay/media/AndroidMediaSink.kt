@@ -433,18 +433,8 @@ internal class AudioFocusCoordinator(
  * this file already assumes in its fade/gain passes). Silence reads 0, full
  * scale reads 32768. A trailing odd byte is ignored, like the fade pass.
  */
-internal fun pcm16Peak(data: ByteArray, offset: Int, length: Int): Int {
-    var peak = 0
-    var i = offset
-    val end = offset + length - 1
-    while (i < end) {
-        val sample = (data[i].toInt() and 0xff) or (data[i + 1].toInt() shl 8)
-        val magnitude = if (sample == -32768) 32768 else if (sample < 0) -sample else sample
-        if (magnitude > peak) peak = magnitude
-        i += 2
-    }
-    return peak
-}
+internal fun pcm16Peak(data: ByteArray, offset: Int, length: Int): Int =
+    scanPcm16Peak(data, offset, length) { _, _ -> }
 
 /**
  * Android rendering backend for the CarPlay media engine. Video frames are
@@ -2307,8 +2297,6 @@ private class AudioRenderer(
     private var headUnchangedSince = 0L
     private var headStallMs = 0L
     private var writeTimeouts = 0
-    private var pendingAtEnd = 0L
-    private var finishReason = "cancelled"
     fun finish() { tail.finish(System.nanoTime()) }
     @Volatile private var running = true
     @Volatile private var started = false
@@ -2341,6 +2329,7 @@ private class AudioRenderer(
     private val lastArrivalNs = AtomicLong()
     private val maxArrivalGapMs = AtomicLong()
     private val frameBytes = if (format.channels >= 2) 4 else 2
+    private val promptStats = if (isPrompt) PromptTailDiagnostics(format.sampleRate, frameBytes) else null
     private var totalWrittenFrames = 0L
     private var writtenFramesThisWindow = 0L
     private var pcmPeakThisWindow = 0
@@ -2409,6 +2398,7 @@ private class AudioRenderer(
 
     private fun run() {
         runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        var exitReason = "cancelled"
         try {
             runCatching { report("Audio: starting api=${Build.VERSION.SDK_INT} " +
                 "audioType=${format.audioType} codec=${format.codec} rate=${format.sampleRate} channels=${format.channels} " +
@@ -2423,7 +2413,11 @@ private class AudioRenderer(
             if (!running) return
             diagnosticStage = "focus"
             requestAudioFocus()
-            while (running && !tail.expired(System.nanoTime())) {
+            while (running) {
+                if (tail.expired(System.nanoTime())) {
+                    exitReason = "deadline"
+                    break
+                }
                 diagnosticStage = "packet"
                 val packet = queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)
                 if (!running) break
@@ -2444,10 +2438,11 @@ private class AudioRenderer(
                 diagnosticStage = "buffer-maintenance"
                 maintainPlaybackBuffer()
                 if (tail.ending) {
-                    pendingAtEnd = track?.let { bufferProgress.queuedBytes(it.playbackHeadPosition) } ?: 0
+                    val head = track?.playbackHeadPosition
+                    val pending = if (head != null) bufferProgress.queuedBytes(head) else 0L
                     val now = System.nanoTime()
-                    if (tail.finished(now, queue.isEmpty(), pendingAtEnd)) {
-                        finishReason = if (tail.expired(now)) "deadline" else "drained"
+                    if (tail.finished(now, queue.isEmpty(), pending)) {
+                        promptStats?.finish(if (tail.expired(now)) "deadline" else "drained", head, now)
                         break
                     }
                 }
@@ -2458,21 +2453,27 @@ private class AudioRenderer(
             // Worker shut down.
         } catch (error: Exception) {
             if (running) {
+                exitReason = "error"
                 Log.e(TAG, "audio renderer worker failed", error)
                 reportFailure(error)
             }
         } catch (error: LinkageError) {
             // Record an unsupported platform API without changing the existing crash semantics.
-            if (running) reportFailure(error)
+            if (running) {
+                exitReason = "error"
+                reportFailure(error)
+            }
             throw error
         } finally {
-            if (isPrompt) runCatching {
-                if (running && tail.expired(System.nanoTime())) finishReason = "deadline"
-                report("Audio: prompt finish=$finishReason pendingBytes=$pendingAtEnd packetsLeft=${queue.size} " +
+            val stats = promptStats
+            if (stats != null) runCatching {
+                val end = stats.result ?: stats.finish(exitReason,
+                    runCatching { track?.playbackHeadPosition }.getOrNull(), System.nanoTime())
+                report("Audio: prompt finish=${end.reason} pendingBytes=${end.pendingBytes} packetsLeft=${queue.size} " +
                     "firstSignalMs=$firstSignalMs trackStartMs=$startedMs blockedMaxMs=$blockedMs " +
                     "headStallMaxMs=$headStallMs writeTimeouts=$writeTimeouts " +
                     "repaired=${order?.repaired} lateOrDuplicate=${order?.duplicates} missing=${order?.missing} " +
-                    "concealed=${gapConcealer?.concealedPackets ?: 0}")
+                    "concealed=${gapConcealer?.concealedPackets ?: 0} ${end.fields()}")
             }
             runCatching { logStatsIfDue(force = true) }
             try { release() } finally { onExit(this) }
@@ -3166,7 +3167,10 @@ private class AudioRenderer(
         length: Int = data.size,
         recordForConcealment: Boolean = true,
     ) {
-        if (length > 0) pcmReadyNs = System.nanoTime()
+        if (length > 0) {
+            pcmReadyNs = System.nanoTime()
+            promptStats?.offer(length)
+        }
         if (isPrompt && recordForConcealment && length > 0) {
             gapConcealer?.recordFrame(data, offset, length)
         }
@@ -3200,13 +3204,16 @@ private class AudioRenderer(
             diagnosticStage = "track-write"
             val count = track.write(data, offset + written, writeLength,
                 if (isPrompt) AudioTrack.WRITE_NON_BLOCKING else AudioTrack.WRITE_BLOCKING)
+            if (count <= 0) promptStats?.write(data, offset + written, count, writeStarted)
             if (isPrompt && count == 0) {
                 zeroWritesThisWindow++
                 if (!playbackStarted && prebufferBytes > 0) startPlayback(track)
                 if (blockedSince == 0L) blockedSince = writeStarted
-                val waitMs = (System.nanoTime() - blockedSince) / 1_000_000
+                val sampledAt = System.nanoTime()
+                val waitMs = (sampledAt - blockedSince) / 1_000_000
                 blockedMs = maxOf(blockedMs, waitMs)
                 if (waitMs >= 650) {
+                    promptStats?.endZeroStreak(sampledAt)
                     writeTimeouts++
                     break
                 }
@@ -3236,7 +3243,9 @@ private class AudioRenderer(
             // Issue #309: frame counts prove PCM flows but not that it is audible —
             // a phone-side duck stuck at silence looks identical in the stats. Track
             // the window peak so the next report can tell silence from sound.
-            pcmPeakThisWindow = maxOf(pcmPeakThisWindow, pcm16Peak(data, offset + written, count))
+            val peak = if (promptStats == null) pcm16Peak(data, offset + written, count)
+                else promptStats.write(data, offset + written, count, writeStarted)
+            pcmPeakThisWindow = maxOf(pcmPeakThisWindow, peak)
             if (isPrompt && firstSignalMs < 0 && pcmPeakThisWindow > 0) {
                 firstSignalMs = (System.nanoTime() - createdNs) / 1_000_000L
             }

@@ -5,6 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsyncDiagnosticLogTest {
+    @Test fun rotatedSegmentsRepeatBothSessionAndBuildIdentity() {
+        val folder = Files.createTempDirectory("diplay-session-id").toFile()
+        val log = SessionLogFile(folder.resolve("diplay.log"))
+        try {
+            val mode = if (com.shilapi.xcertplay.shared.BuildConfig.RUST_SHADOW) "rust-shadow" else "standard"
+            val variant = SessionLogFile.variant(157, true)
+            assertTrue(variant.matches(Regex("DiPlay variant=$mode code=157 revision=([0-9a-f]{12}|unknown) detailed=true")))
+            val header = "DiPlay log started test pid=42 build=0.3.37 monoMs=1234\n$variant"
+            log.reset(header)
+            log.file.appendText("x".repeat(SessionLogFile.MAX_BYTES.toInt()))
+            log.finish("closed")
+            assertEquals("$header\nclosed\n", log.file.readText())
+            assertTrue(folder.resolve("previous.log").readText().startsWith("$header\n"))
+            assertTrue(SessionLogFile.variant(157, false).endsWith("detailed=false"))
+        } finally {
+            log.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun finalCountersAreRedactedAndCannotBeFollowedByStaleQueuedEntries() {
         val folder = Files.createTempDirectory("diplay-finish-log").toFile()
         val log = SessionLogFile(folder.resolve("last.log"))

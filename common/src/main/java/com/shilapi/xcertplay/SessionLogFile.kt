@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay
 
+import com.shilapi.xcertplay.shared.BuildConfig
 import java.io.Closeable
 import java.io.File
 
@@ -54,6 +55,11 @@ internal class SessionLogFile(val file: File) : Closeable {
     }
     override fun close() = synchronized(lock) { closed = true }
     companion object {
+        fun variant(code: Int, detailed: Boolean): String {
+            val mode = if (BuildConfig.RUST_SHADOW) "rust-shadow" else "standard"
+            return "DiPlay variant=$mode code=$code revision=${BuildConfig.DIPLAY_REVISION} detailed=$detailed"
+        }
+
         const val MAX_BYTES = 512 * 1024L
         private val ARCHIVE_NAMES = listOf("previous.log") + (2..7).map { "previous-$it.log" }
         val REPORT_NAMES = ARCHIVE_NAMES.reversed() + "diplay.log"

@@ -1,6 +1,10 @@
 // Source builds stay Kotlin-only unless the Rust comparison is explicitly requested.
 def shadow = providers.gradleProperty('diplayRustShadow').getOrElse('false').toBoolean()
 android.defaultConfig.buildConfigField 'boolean', 'RUST_SHADOW', shadow.toString()
+// The source archive may lack Git metadata. Never label it with a different tree's revision.
+def revision = providers.gradleProperty('diplayRevision').getOrElse('unknown')
+if (!(revision ==~ /[0-9a-f]{12}/)) revision = 'unknown'
+android.defaultConfig.buildConfigField 'String', 'DIPLAY_REVISION', '"' + revision + '"'
 def testLibrary = providers.environmentVariable('DIPLAY_RUST_TEST_LIBRARY').orNull
 if (testLibrary) {
     // Keep this off java.library.path. Robolectric sandboxes use separate class loaders
