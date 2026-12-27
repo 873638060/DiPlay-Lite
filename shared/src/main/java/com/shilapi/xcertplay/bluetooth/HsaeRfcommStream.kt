@@ -22,7 +22,7 @@ class HsaeRfcommStream private constructor(
     private val service: IAnwPhoneLink,
     private val connectionIndex: Int,
     private val isSocketMode: Boolean,
-    private val connection: ServiceConnection,
+    private val connection: LinkBinding,
     private val socketCallback: IAnwSocketDataCallBack.Stub?,
     private val sppCallback: IAnwSPPDataCallBack.Stub?
 ) : BlockingDuplexByteStream {
@@ -36,6 +36,7 @@ class HsaeRfcommStream private constructor(
     private var failure: IOException? = null
 
     fun onDataReceived(data: ByteArray, length: Int) {
+        if (length !in 1..data.size) return
         val payload = if (data.size == length) data else data.copyOf(length)
         synchronized(lock) {
             if (!closed && !peerEnded) {
@@ -53,17 +54,19 @@ class HsaeRfcommStream private constructor(
         }
     }
 
+    private fun checkWritable() = synchronized(lock) {
+        failure?.let { throw it }
+        if (closed || peerEnded) throw IOException("HSAE RFCOMM stream is closed")
+    }
+
     override fun send(data: ByteArray) {
+        // Serialize writers, without holding the receive/lifecycle monitor across Binder calls.
         synchronized(sendLock) {
-            synchronized(lock) {
-                failure?.let { throw it }
-                if (closed) {
-                    throw IOException("HSAE RFCOMM stream is closed")
-                }
-            }
+            checkWritable()
             val written = IntArray(1)
             var offset = 0
             while (offset < data.size) {
+                if (offset != 0) checkWritable()
                 val chunkSize = Math.min(data.size - offset, 4096)
                 val chunk = if (offset == 0 && chunkSize == data.size) {
                     data
@@ -84,8 +87,8 @@ class HsaeRfcommStream private constructor(
                     throw io
                 }
 
-                if (ret < 0) {
-                    val io = IOException("HSAE RFCOMM send returned error: ret=$ret")
+                if (ret < 0 || written[0] !in 0..chunkSize) {
+                    val io = IOException("Invalid HSAE RFCOMM write response: ret=$ret bytes=${written[0]}")
                     synchronized(lock) {
                         failure = io
                     }
@@ -149,6 +152,7 @@ class HsaeRfcommStream private constructor(
             closed = true
             lock.notifyAll()
         }
+        val stillBound = connection.detach()
         try {
             if (isSocketMode) {
                 if (socketCallback != null) {
@@ -156,20 +160,71 @@ class HsaeRfcommStream private constructor(
                         service.ANWBT_UnRegistrySocketDataCallback(socketCallback)
                     }
                 }
-                service.ANWBT_SocketDisconnect(connectionIndex)
+                if (stillBound) service.ANWBT_SocketDisconnect(connectionIndex)
             } else {
                 if (sppCallback != null) {
                     runCatching {
                         service.ANWBT_UnRegistrySPPDataCallback(sppCallback)
                     }
                 }
-                service.ANWBT_SPPDisconnect(connectionIndex)
+                if (stillBound) service.ANWBT_SPPDisconnect(connectionIndex)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error disconnecting HSAE RFCOMM index=$connectionIndex", e)
         }
         runCatching {
             context.unbindService(connection)
+        }
+    }
+
+    // A link belongs to one service instance and one transport/index pair.
+    private class LinkBinding : ServiceConnection {
+        val ready = CountDownLatch(1)
+        @Volatile var service: IAnwPhoneLink? = null
+            private set
+        @Volatile var stream: HsaeRfcommStream? = null
+            private set
+
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val link = IAnwPhoneLink.Stub.asInterface(binder)
+            synchronized(this) {
+                if (ready.count != 0L) {
+                    service = link
+                    ready.countDown()
+                }
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            val active = synchronized(this) {
+                service = null
+                ready.countDown()
+                stream
+            }
+            active?.onDisconnected()
+        }
+
+        override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
+        override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
+
+        fun attach(target: HsaeRfcommStream) = synchronized(this) {
+            if (service !== target.service) throw IOException("ANW service disconnected during connect")
+            stream = target
+        }
+
+        fun detach() = synchronized(this) {
+            val stillBound = service != null
+            ready.countDown()
+            stream = null
+            service = null
+            stillBound
+        }
+
+        fun deliver(socket: Boolean, index: Int, data: ByteArray?, length: Int) {
+            val active = stream ?: return
+            if (active.isSocketMode == socket && active.connectionIndex == index && data != null) {
+                active.onDataReceived(data, length)
+            }
         }
     }
 
@@ -181,46 +236,38 @@ class HsaeRfcommStream private constructor(
 
         fun connect(context: Context, address: String, uuidString: String): BlockingDuplexByteStream {
             Log.i(TAG, "Connecting HSAE RFCOMM to $address uuid=$uuidString")
-            val latch = CountDownLatch(1)
-            var phoneLinkService: IAnwPhoneLink? = null
-            val serviceConnection = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                    phoneLinkService = IAnwPhoneLink.Stub.asInterface(binder)
-                    latch.countDown()
-                }
-
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    phoneLinkService = null
-                }
-            }
-
-            val intent = Intent(SERVICE_ACTION).apply {
-                setPackage(SERVICE_PACKAGE)
-            }
-            val bound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-            if (!bound) {
-                throw IOException("Could not bind to AnwSdkService ($SERVICE_ACTION)")
-            }
-
-            if (!latch.await(5000L, TimeUnit.MILLISECONDS)) {
-                context.unbindService(serviceConnection)
-                throw IOException("Timed out waiting for AnwPhoneLink binding")
-            }
-
-            val service = phoneLinkService ?: run {
-                context.unbindService(serviceConnection)
-                throw IOException("AnwPhoneLink interface is null after connect")
-            }
-
             val rfcBytes = uuidToBytes(uuidString)
             val guidBytes = uuidToGuidBytes(uuidString)
+            val binding = LinkBinding()
+            val intent = Intent(SERVICE_ACTION).apply { setPackage(SERVICE_PACKAGE) }
+            try {
+                if (!context.bindService(intent, binding, Context.BIND_AUTO_CREATE)) {
+                    throw IOException("Could not bind to AnwSdkService ($SERVICE_ACTION)")
+                }
+                if (!binding.ready.await(5000L, TimeUnit.MILLISECONDS)) {
+                    throw IOException("Timed out waiting for AnwPhoneLink binding")
+                }
+                val service = binding.service ?: throw IOException("AnwPhoneLink interface is null after connect")
+                return connectBound(context, binding, service, address, guidBytes, rfcBytes)
+            } finally {
+                if (binding.stream == null) {
+                    binding.detach()
+                    runCatching { context.unbindService(binding) }
+                }
+            }
+        }
 
-            var streamInstance: HsaeRfcommStream? = null
+        private fun connectBound(
+            context: Context,
+            binding: LinkBinding,
+            service: IAnwPhoneLink,
+            address: String,
+            guidBytes: ByteArray,
+            rfcBytes: ByteArray,
+        ): HsaeRfcommStream {
             val socketCallback = object : IAnwSocketDataCallBack.Stub() {
                 override fun SocketDataIND(nIndex: Int, data: ByteArray?, dataLength: Int) {
-                    if (data != null && dataLength > 0) {
-                        streamInstance?.onDataReceived(data, dataLength)
-                    }
+                    binding.deliver(true, nIndex, data, dataLength)
                 }
             }
 
@@ -241,24 +288,27 @@ class HsaeRfcommStream private constructor(
                         service = service,
                         connectionIndex = index[0],
                         isSocketMode = true,
-                        connection = serviceConnection,
+                        connection = binding,
                         socketCallback = socketCallback,
                         sppCallback = null
                     )
-                    streamInstance = stream
+                    binding.attach(stream)
                     Log.i(TAG, "HSAE Socket connect successful index=${index[0]}")
                     return stream
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "SocketConnect failed, falling back to SPP: ${e.message}")
+            } finally {
+                if (binding.stream == null) {
+                    runCatching { service.ANWBT_UnRegistrySocketDataCallback(socketCallback) }
+                }
             }
 
+            if (binding.service !== service) throw IOException("ANW service lost before SPP fallback")
             // Fallback to SPP mode
             val sppCallback = object : IAnwSPPDataCallBack.Stub() {
                 override fun SPPDataIND(nIndex: Int, data: ByteArray?, dataLength: Int) {
-                    if (data != null && dataLength > 0) {
-                        streamInstance?.onDataReceived(data, dataLength)
-                    }
+                    binding.deliver(false, nIndex, data, dataLength)
                 }
             }
 
@@ -279,20 +329,22 @@ class HsaeRfcommStream private constructor(
                         service = service,
                         connectionIndex = index[0],
                         isSocketMode = false,
-                        connection = serviceConnection,
+                        connection = binding,
                         socketCallback = null,
                         sppCallback = sppCallback
                     )
-                    streamInstance = stream
+                    binding.attach(stream)
                     Log.i(TAG, "HSAE SPP connect successful index=${index[0]}")
                     return stream
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "SPPConnect failed: ${e.message}")
+            } finally {
+                if (binding.stream == null) {
+                    runCatching { service.ANWBT_UnRegistrySPPDataCallback(sppCallback) }
+                }
             }
-
-            runCatching { context.unbindService(serviceConnection) }
-            throw IOException("HSAE Bluetooth RFCOMM connect failed for $address ($uuidString)")
+            throw IOException("HSAE Bluetooth RFCOMM connect failed in both modes")
         }
 
         internal fun uuidToBytes(uuidString: String): ByteArray {

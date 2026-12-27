@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
 import java.lang.reflect.Modifier
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [26], manifest = Config.NONE)
+@Config(sdk = [23, 26], manifest = Config.NONE)
 class VendorJavaContractTest {
     // Mimic a remote Binder so asInterface must go through the production Proxy.
     // No service is looked up or bound and all payloads are synthetic.

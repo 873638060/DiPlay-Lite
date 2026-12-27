@@ -24,9 +24,8 @@ class HsaeBluetoothAdapter(
 
     private val adapterName = "HsaeBluetoothAdapter"
     private val lock = Any()
-    private var isBinding = false
+    private var binding: ManagerBinding? = null
     private var service: IBluetoothManager? = null
-    private var initLatch = CountDownLatch(1)
 
     private val callback = object : IBluetoothCallback.Stub() {
         override fun onPowerStateChanged(state: Int) {
@@ -52,25 +51,46 @@ class HsaeBluetoothAdapter(
         override fun onServiceDisconnected() {}
     }
 
-    private val connection = object : ServiceConnection {
+    // A failed attempt can still have queued callbacks. Only its own binding may publish a service.
+    private inner class ManagerBinding : ServiceConnection {
+        var ready = CountDownLatch(1)
+
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            Log.i(TAG, "HSAE BluetoothService connected")
+            val attempt = synchronized(lock) {
+                if (binding !== this) return
+                ready
+            }
+            val manager = IBluetoothManager.Stub.asInterface(binder) ?: return retire()
+            // Never hold the state monitor across a synchronous Binder transaction.
+            runCatching { manager.registCallback(callback) }
             synchronized(lock) {
-                val mgr = IBluetoothManager.Stub.asInterface(binder)
-                service = mgr
-                runCatching {
-                    mgr?.registCallback(callback)
-                }
-                initLatch.countDown()
+                if (binding !== this || ready !== attempt) return
+                service = manager
+                attempt.countDown()
             }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            Log.w(TAG, "HSAE BluetoothService disconnected")
+            // Android can reconnect this same binding. Invalidate the previous callback epoch.
             synchronized(lock) {
+                if (binding !== this) return
                 service = null
-                initLatch = CountDownLatch(1)
+                ready.countDown()
+                ready = CountDownLatch(1)
             }
+        }
+
+        override fun onBindingDied(name: ComponentName?) = retire()
+        override fun onNullBinding(name: ComponentName?) = retire()
+
+        fun retire() {
+            synchronized(lock) {
+                if (binding !== this) return
+                binding = null
+                service = null
+                ready.countDown()
+            }
+            runCatching { context.unbindService(this) }
         }
     }
 
@@ -87,42 +107,36 @@ class HsaeBluetoothAdapter(
         }.getOrDefault(false)
     }
 
-    private fun bindService() {
-        synchronized(lock) {
-            if (service != null || isBinding) {
-                return
-            }
-            isBinding = true
+    private fun bindService(): ManagerBinding {
+        val attempt = synchronized(lock) {
+            binding?.let { return it }
+            ManagerBinding().also { binding = it }
+        }
+        val intent = Intent("com.hsae.bluetoothsdk.IBluetoothManager").apply {
+            setPackage("com.hsae.bluetoothservice")
         }
         try {
-            val intent = Intent("com.hsae.bluetoothsdk.IBluetoothManager").apply {
-                setPackage("com.hsae.bluetoothservice")
-            }
-            val bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            Log.i(TAG, "bindService to HSAE BluetoothService result=$bound")
+            if (!context.bindService(intent, attempt, Context.BIND_AUTO_CREATE)) attempt.retire()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to bind to HSAE BluetoothService", e)
-            synchronized(lock) {
-                isBinding = false
-            }
+            attempt.retire()
         }
+        return attempt
     }
 
     private fun ensureService(timeoutMs: Long = 1500L): IBluetoothManager? {
-        synchronized(lock) {
+        val attempt = bindService()
+        val pending = synchronized(lock) {
+            if (binding !== attempt) return null
             service?.let { return it }
-            if (!isBinding) {
-                bindService()
-            }
+            attempt.ready
         }
         try {
-            initLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            pending.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        synchronized(lock) {
-            return service
-        }
+        return synchronized(lock) { service.takeIf { binding === attempt } }
     }
 
     override fun isEnabled(): Boolean {
