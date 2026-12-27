@@ -2,6 +2,8 @@
 
 Exit 0 requires a known shadow build and positive samples in both R1 paths, all R2 domains,
 R3 and all media domains, separately in each selected startup.
+For 0.3.37+ media, max_checked is the increase since the activity's header.
+max_diff remains cumulative for the process, including previous differences.
 Exit 1 means a difference, unavailable observer, malformed data or broken continuity.
 Exit 2 indicates a usage or file error. Exit 3 means missing sample coverage.
 """
@@ -51,9 +53,10 @@ class Counters:
     malformed: int = 0
     first: tuple = ()
 
-    def update(self, status, checked, diff, cumulative=False):
-        if diff > checked:
+    def update(self, status, checked, diff, cumulative=False, base=0):
+        if diff > checked or checked < base:
             raise ValueError
+        checked -= base
         if cumulative and (checked < self.max_checked or diff < self.max_diff):
             self.malformed += 1
         self.max_checked = max(self.max_checked, checked)
@@ -81,7 +84,8 @@ def record_window(line, counts):
 
 def record_media(match, counts, startup):
     status, name, checked, diff, detail, rust = match.groups()
-    counts.update(status, integer(checked), integer(diff), cumulative=True)
+    counts.update(status, integer(checked), integer(diff), cumulative=True,
+                  base=startup.baseline(name) or 0)
     if not detail:
         return
     values = tuple(integer(field, 32 if i < 2 else 64) for i, field in enumerate(detail.split()))
@@ -139,8 +143,15 @@ def inspect_run(startup, lines, replay):
     r2 = RECOVERY(lines, replay)
     print("[R3] sessions")
     r3 = SESSION(lines, replay)
-    print("[media] cumulative process counters")
+    if startup.base_missing():
+        print("[media] missing activity baseline, samples withheld")
+    elif startup.needs_base():
+        print("[media] new checks since activity start, cumulative process differences")
+    else:
+        print("[media] cumulative process counters")
     for name, counts in media.items():
+        if startup.base_missing():
+            counts.max_checked = 0  # Still report differences and counter regressions.
         print(f"{name:10} {counts.summary()} first_replay={int(bool(counts.first))}")
         if replay is not None and counts.first:
             print("media", *counts.first[0], file=replay)

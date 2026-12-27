@@ -57,6 +57,25 @@ class MediaShadowTest {
         assertNull(MediaDiagnostics.load({}) { _, _, _, _, _, _ -> throw UnsatisfiedLinkError() })
     }
 
+    @Test fun activityBaselineCountsOnlyNewSamplesWithoutClearingCounters() {
+        if (!BuildConfig.RUST_SHADOW) {
+            assertNull(MediaDiagnostics.baseline())
+            return
+        }
+        val navigation = hostMediaShadow(MediaShadow.navigation)
+        fun current() = "DiPlay mediaBase navigation=${navigation.checked}" +
+            " video=${checkNotNull(MediaShadow.video).checked}" +
+            " touch=${checkNotNull(MediaShadow.touch).checked}" +
+            " link=${checkNotNull(MediaShadow.link).checked}"
+        val original = navigation.checked
+        assertEquals(current(), MediaDiagnostics.baseline())
+        navigation.check(9, 4L, a = -1L)
+        val newHeader = MediaDiagnostics.baseline()
+        assertEquals(original + 1, navigation.checked)
+        assertEquals(current(), newHeader)
+        assertEquals(newHeader, MediaDiagnostics.baseline())
+    }
+
     @Test fun ordinaryBuildDoesNotLoadOrReport() {
         if (BuildConfig.RUST_SHADOW) return
         MediaDiagnostics.initialize { fail("ordinary build loaded native code") }

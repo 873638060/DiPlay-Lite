@@ -6187,11 +6187,12 @@ class CarPlayHostActivity : ComponentActivity() {
             val info = packageManager.getPackageInfo(packageName, 0)
             @Suppress("DEPRECATION")
             val variant = SessionLogFile.variant(info.versionCode, LoggingGate.detailed)
+            val mediaBase = MediaDiagnostics.baseline()?.let { "\n$it" }.orEmpty()
             activeLog.reset(
                 "DiPlay log started " +
                     "${SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())} " +
                     "pid=${Process.myPid()} build=${info.versionName} " +
-                    "monoMs=${System.nanoTime() / 1_000_000L}\n$variant",
+                    "monoMs=${System.nanoTime() / 1_000_000L}\n$variant$mediaBase",
             )
         }
         sessionLog = activeLog

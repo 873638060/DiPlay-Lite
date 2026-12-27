@@ -13,6 +13,7 @@ HEAD = "DiPlay log started 2007-05-13 pid=123 build=0.3.33 monoMs=1"
 CURRENT = HEAD.replace("0.3.33", "0.3.37")
 STANDARD = "DiPlay variant=standard code=157 revision=abc123def456 detailed=true"
 SHADOW = STANDARD.replace("standard", "rust-shadow")
+BASE = "DiPlay mediaBase navigation=0 video=0 touch=0 link=0"
 MARKER = "rustMedia=v1 domain=link checked=1 diff=0"
 START = "CONNECTION_DIAGNOSTIC attempt=1 run=0 phase=IDLE start transport=WIRELESS"
 FIRST = "Video: first frame submitted"
@@ -44,6 +45,76 @@ def values(text, name):
 
 
 class CompareRunsTest(unittest.TestCase):
+    def test_reused_process_counters_cannot_establish_current_activity(self):
+        a = [CURRENT, STANDARD, AUDIO]
+        b_head = CURRENT.replace("123", "456")
+        header = [b_head, SHADOW]
+        base = BASE.replace("link=0", "link=1")
+        b = [*header, base, AUDIO, MARKER]
+        c = [CURRENT.replace("123", "789"), STANDARD, AUDIO]
+        advanced = MARKER.replace("checked=1", "checked=2")
+        for rows in ([*header, AUDIO, MARKER], b):
+            for selection in ([rows], [a, rows, c]):
+                code, text = run_cli(*selection)
+                self.assertEqual(3, code)
+                self.assertNotIn("B-A1", text)
+        self.assertEqual(0, run_cli(a, [*b, advanced, advanced], c)[0])
+        code, text = run_cli([*b, advanced])
+        self.assertEqual(0, code)
+        self.assertEqual(["1"], values(text, "media_new_link"))
+        self.assertEqual(["0"], values(text, "shadow_issue"))
+        duplicate = ["--- diplay.log ---", b_head, SHADOW, base]
+        self.assertEqual(0, run_cli(a, b + duplicate + [advanced], c)[0])
+        for rows in (b + [BASE], b + [base + " PRIVATE"], b + [advanced, MARKER],
+                     b + [MARKER.replace("diff=0", "diff=1")],
+                     b + [MARKER.replace("checked=1", "checked=0")],
+                     b + [advanced] + duplicate + [MARKER]):
+            for selection in ([rows], [a, rows, c]):
+                code, text = run_cli(*selection)
+                self.assertEqual(1, code)
+                self.assertNotIn("B-A1", text)
+                self.assertNotIn("PRIVATE", text)
+        self.assertEqual(1, run_cli([CURRENT, STANDARD, BASE, AUDIO])[0])
+
+    def test_legacy_aba_remains_available_before_activity_baselines(self):
+        for version in (34, 35, 36):
+            runs = [[CURRENT.replace("123", str(i)).replace("0.3.37", f"0.3.{version}"),
+                     flavor.replace("157", str(120 + version)), AUDIO]
+                    for i, flavor in enumerate((STANDARD, SHADOW, STANDARD), 1)]
+            runs[1].append(MARKER)
+            self.assertEqual(0, run_cli(*runs)[0])
+
+    def test_positive_non_media_observers_cannot_replace_a_required_baseline(self):
+        a = [CURRENT, STANDARD, AUDIO]
+        b = [CURRENT.replace("123", "456"), SHADOW]
+        c = [CURRENT.replace("123", "789"), STANDARD, AUDIO]
+        for marker in ("rustShadow=v1 rustChecked=3 rustDiff=0",
+                       "rustRecovery=v1 domain=retry checked=1 diff=0 kind=1",
+                       "rustSession=v1 host=2 checked=1 diff=0"):
+            for rows in ([*b, marker, AUDIO], [*b, marker, BASE, AUDIO],
+                         [*b, BASE, marker, AUDIO, "--- diplay.log ---", *b, AUDIO]):
+                for selection in ([rows], [a, rows, c]):
+                    code, text = run_cli(*selection)
+                    self.assertEqual(3, code)
+                    self.assertNotIn("B-A1", text)
+
+    def test_each_domain_has_its_own_cumulative_high_water_mark(self):
+        base = "DiPlay mediaBase navigation=11 video=22 touch=33 link=44"
+        rows = [CURRENT, SHADOW, base, AUDIO]
+        domains = ("navigation", "video", "touch", "link")
+        for number, domain in enumerate(domains, 1):
+            marker = MARKER.replace("link", domain).replace("checked=1", f"checked={11 * number}")
+            rows.extend([marker, marker])
+        self.assertEqual(3, run_cli(rows)[0])
+        for number, domain in enumerate(domains, 1):
+            rows.append(MARKER.replace("link", domain).replace("checked=1", f"checked={12 * number}"))
+        code, text = run_cli(rows)
+        self.assertEqual(0, code)
+        self.assertEqual(["1"], values(text, "media_base_complete"))
+        for number, domain in enumerate(domains, 1):
+            self.assertEqual([str(number)], values(text, "media_new_" + domain))
+            self.assertEqual(1, run_cli([*rows, rows[2 + number * 2]])[0])
+
     def test_unknown_head_does_not_count_as_confirmed_empty(self):
         empty = PROMPT.replace("pendingBytes=30", "pendingBytes=0")
         unknown = empty + " tailHeadFrames=-1 tailSignalMs=-1 unwrittenBytes=20 zeroStreakMs=4"
@@ -198,7 +269,7 @@ class CompareRunsTest(unittest.TestCase):
 
     def test_three_exports_exclude_earlier_segments_and_show_both_deltas(self):
         a = [CURRENT, STANDARD, stage(100, 5, 110000)]
-        b = [*a, CURRENT.replace("123", "456"), SHADOW, stage(100, 3, 111000), MARKER]
+        b = [*a, CURRENT.replace("123", "456"), SHADOW, BASE, stage(100, 3, 111000), MARKER]
         c = [*b, CURRENT.replace("123", "789"), "monoMs=2 " + STANDARD, stage(100, 4, 112000)]
         code, out = run_cli(a, b, c)
         self.assertEqual(0, code)
@@ -213,7 +284,7 @@ class CompareRunsTest(unittest.TestCase):
     def test_identity_and_revisions_are_required_before_any_deltas(self):
         a = [CURRENT, STANDARD, PROMPT]
         header = CURRENT.replace("123", "456")
-        b = [header, SHADOW, PROMPT, MARKER]
+        b = [header, SHADOW, BASE, PROMPT, MARKER]
         c = [CURRENT.replace("123", "789"), STANDARD, PROMPT]
         self.assertEqual(0, run_cli(a, b, c)[0])
         for invalid in ([header, STANDARD, PROMPT, MARKER], [header, SHADOW, PROMPT],
@@ -246,12 +317,13 @@ class CompareRunsTest(unittest.TestCase):
                        MARKER):
             runs = [[CURRENT.replace("123", str(pid)), mode, AUDIO]
                     for pid, mode in enumerate((STANDARD, SHADOW, STANDARD), 1)]
+            runs[1].insert(2, BASE)
             runs[1].append(marker)
             self.assertEqual(0, run_cli(*runs)[0])
 
     def test_no_common_metric_withholds_both_deltas(self):
         a = [CURRENT, STANDARD, PROMPT]
-        b = [CURRENT.replace("123", "456"), SHADOW, MARKER, AUDIO, PROMPT]
+        b = [CURRENT.replace("123", "456"), SHADOW, BASE, MARKER, AUDIO, PROMPT]
         c = [CURRENT.replace("123", "789"), STANDARD, AUDIO]
         code, out = run_cli(a, b, c)
         self.assertEqual(3, code)

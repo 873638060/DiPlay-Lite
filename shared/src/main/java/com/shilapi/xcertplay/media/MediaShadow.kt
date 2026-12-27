@@ -82,6 +82,15 @@ object MediaDiagnostics {
 
     internal fun disable() { reducer = null }
 
+    /** Snapshot on Activity creation. An existing process may already have media samples. */
+    fun baseline(): String? {
+        if (!BuildConfig.RUST_SHADOW) return null
+        return "DiPlay mediaBase navigation=${checkNotNull(MediaShadow.navigation).checked}" +
+            " video=${checkNotNull(MediaShadow.video).checked}" +
+            " touch=${checkNotNull(MediaShadow.touch).checked}" +
+            " link=${checkNotNull(MediaShadow.link).checked}"
+    }
+
     /** Low-frequency diagnostic path only. Counters never reset on read. */
     fun report(log: (String) -> Unit) {
         if (!started) return

@@ -1,6 +1,8 @@
 """Summarize one DiPlay export, or compare the last logged session in each A1 B A2 export.
 
 Reads local files only. Outputs fixed metric names and numbers. See 对比工具.md for units.
+For shadow 0.3.37+, media_new_* is the per-domain increase since activity start.
+Use check-rust-log.py to require coverage of every domain.
 """
 import argparse
 from collections import Counter
@@ -14,9 +16,9 @@ LOG = runpy.run_path(str(Path(__file__).with_name("log_runs.py")))
 # An identity marker certifies only the build flavor. Require evidence that at
 # least one observer actually ran. Use check-rust-log.py to check every domain.
 OBSERVER = re.compile(r"\brust(?:Shadow=v1 rustChecked=([0-9]{1,10}) rustDiff=0|"
-                      r"(?:Media=v1 domain=(?:navigation|video|touch|link)|"
+                      r"(?:Media=v1 domain=(?P<media>navigation|video|touch|link)|"
                       r"Recovery=v1 domain=(?:retry|tcp|silence|video|reconnect)|"
-                      r"Session=v1 host=[1-9][0-9]{0,18}) checked=([0-9]{1,19}) diff=0)(?=\s|$)")
+                      r"Session=v1 host=[1-9][0-9]{0,18}) checked=(?P<checked>[0-9]{1,19}) diff=0)(?=\s|$)")
 CONNECTION = re.compile(r"CONNECTION_DIAGNOSTIC attempt=(\d+) run=\d+ phase=\w+ "
                         r"(?:(start|teardown begin) transport=(\w+)|stage=(?:Failed|ControlEnded))\b")
 TOUCH = re.compile(r"\btouch2frame avg=-?\d+ms max=([0-9]{1,18})ms n=([0-9]{1,18}) "
@@ -62,8 +64,18 @@ class Run:
         self.times = {"audio101": [], "video": []}
         self.skipped = 0
         self.shadow = False
-        self.active = False
+        self.non_media_active = False
+        self.media = {}
         self.issue = False
+
+    @property
+    def active(self):
+        return self.non_media_active or any(self.new_media(name) for name in self.media)
+
+    def new_media(self, name):
+        if self.startup.base_missing() or name not in self.media:
+            return None
+        return self.media[name] - self.startup.baseline(name)
 
     def maximum(self, key, value):
         self.peak[key] = max(self.peak.get(key, 0), value)
@@ -148,9 +160,17 @@ class Run:
             if not observation or LOG["RUST"].search(text, 0, observation.start()) or LOG["RUST"].search(text, observation.end()):
                 self.issue = True
             else:
-                count = int(observation[1] or observation[2])
-                self.issue |= count >= (1 << (31 if observation[1] else 63))
-                self.active |= count > 0
+                count = int(observation[1] or observation["checked"])
+                domain = observation["media"]
+                if count >= (1 << (31 if observation[1] else 63)):
+                    self.issue = True
+                elif domain:
+                    if count < max(self.media.get(domain, 0), self.startup.baseline(domain) or 0):
+                        self.issue = True
+                    else:
+                        self.media[domain] = count
+                else:
+                    self.non_media_active |= count > 0
         if "logDroppedTotal=" in text:
             dropped, = numbers(text, "logDroppedTotal")
             self.maximum("log_dropped_peak", dropped)
@@ -208,6 +228,11 @@ class Run:
                 "build_known": int(self.startup.known()), "shadow_active": int(self.active),
                 "shadow_issue": int(self.issue),
                 "invalid_rows": self.skipped}
+        required = self.startup.needs_base()
+        valid = required and not self.startup.base_missing() and not self.startup.invalid
+        data["media_base_complete"] = int(valid) if required else None
+        for name in LOG["MEDIA_DOMAINS"]:
+            data["media_new_" + name] = self.new_media(name) if valid else None
 
         def add(*names):
             for name in names:
@@ -283,6 +308,8 @@ def validate(runs, duplicate):
         return 1, "Version, code, revision or detail level differs."
     if runs[0].shadow or runs[2].shadow or runs[1].issue:
         return 1, "Conflicting Rust markers, unavailable observer or differing decisions."
+    if runs[1].startup.base_missing():
+        return 3, "Missing activity media baseline in B."
     if not runs[1].active:
         return 3, "No positive Rust observation in B."
     data = [r.metrics() for r in runs]
@@ -326,8 +353,13 @@ def main(argv=None):
         table([f"S{i + 1}" for i in range(len(runs))], runs)
         if any(not r.startup.known() for r in runs):
             print("Unconfirmed build identity. Logs through 0.3.33 lack the variant marker.")
-        status = 1 if any(r.skipped or r.startup.invalid for r in runs) else (
-            0 if all(any(r.count.values()) for r in runs) else 3)
+        if any(r.skipped or r.startup.invalid or (r.startup.needs_base() and r.issue) for r in runs):
+            status = 1
+        elif any(not any(r.count.values()) or r.startup.base_missing() or
+                 (r.startup.needs_base() and not r.active) for r in runs):
+            status = 3
+        else:
+            status = 0
     else:
         runs = [groups[-1] for groups in exports]
         status, reason = validate(runs, duplicate)

@@ -12,7 +12,8 @@ class AsyncDiagnosticLogTest {
             val mode = if (com.shilapi.xcertplay.shared.BuildConfig.RUST_SHADOW) "rust-shadow" else "standard"
             val variant = SessionLogFile.variant(157, true)
             assertTrue(variant.matches(Regex("DiPlay variant=$mode code=157 revision=([0-9a-f]{12}|unknown) detailed=true")))
-            val header = "DiPlay log started test pid=42 build=0.3.37 monoMs=1234\n$variant"
+            val header = "DiPlay log started test pid=42 build=0.3.37 monoMs=1234\n$variant" +
+                "\nDiPlay mediaBase navigation=1 video=2 touch=3 link=4"
             log.reset(header)
             log.file.appendText("x".repeat(SessionLogFile.MAX_BYTES.toInt()))
             log.finish("closed")

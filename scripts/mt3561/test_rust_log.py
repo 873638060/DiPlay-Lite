@@ -11,6 +11,7 @@ TOOL = runpy.run_path(str(Path(__file__).resolve().with_name("check-rust-log.py"
 START = "DiPlay log started 2007-05-13 01:45:35.606 pid=123 build=0.3.37 monoMs=100"
 NEXT = START.replace("pid=123", "pid=124")
 IDENTITY = "DiPlay variant=rust-shadow code=157 revision=abc123def456 detailed=true"
+BASE = "DiPlay mediaBase navigation=0 video=0 touch=0 link=0"
 R1 = "Receive: sample rustShadow=v1 rustChecked=12 rustDiff=0 decryptMaxUs=9"
 TIMELINE = "Video timeline stats samples=8 rustShadow=v1 rustChecked=7 rustDiff=0"
 R2 = [f"rustRecovery=v1 domain={name} checked=3 diff=0 kind={kind}"
@@ -26,7 +27,8 @@ MEDIA_DIFF = ("rustMedia=v1 domain=navigation checked=6 diff=1 "
 
 
 def check(lines):
-    log = StringIO(START + "\n" + IDENTITY + "\n" + "".join("01:02:03 PRIVATE " + line + "\r\n" for line in lines))
+    log = StringIO(START + "\n" + IDENTITY + "\n" + BASE + "\n" +
+                   "".join("01:02:03 PRIVATE " + line + "\r\n" for line in lines))
     results, replay = StringIO(), StringIO()
     with redirect_stdout(results):
         code = TOOL["inspect"](log, replay)
@@ -41,8 +43,74 @@ def exported(lines, run=None, save=False):
 
 
 class RustLogTest(unittest.TestCase):
+    def test_recreated_page_needs_new_samples_in_every_domain(self):
+        first = [START, IDENTITY, BASE, *FULL]
+        same_pid = START.replace("monoMs=100", "monoMs=500")
+        got = BASE.replace("=0", "=5")
+        second = [same_pid, IDENTITY, got, *FULL]
+        code, summary, _ = exported(first + second, 2)
+        self.assertEqual(3, code)
+        self.assertEqual(4, summary.count("max_checked=0 max_diff=0"))
+        self.assertEqual(3, exported(first + second)[0])
+        fresh = [line.replace("checked=5", "checked=6") for line in MEDIA]
+        for stale in range(4):
+            samples = [x for i, x in enumerate(fresh) if i != stale]
+            self.assertEqual(3, exported(first + second + samples, 2)[0])
+        code, summary, _ = exported(first + second + fresh + fresh, 2)
+        self.assertEqual(0, code)
+        self.assertEqual(4, summary.count("max_checked=1 max_diff=0"))
+        self.assertEqual(1, exported(second + fresh + MEDIA)[0])
+        self.assertEqual(1, exported([same_pid, IDENTITY, got.replace("touch=5", "touch=6"), *FULL])[0])
+        self.assertEqual(1, exported([*second, MEDIA[1].replace("diff=0", "diff=1")])[0])
+
+    def test_037_shadow_requires_matching_baselines_legacy_does_not(self):
+        self.assertEqual(3, exported([START, IDENTITY, *FULL])[0])
+        for version in (34, 35, 36, 37, 38):
+            header = START.replace("0.3.37", f"0.3.{version}")
+            identity = IDENTITY.replace("157", str(120 + version))
+            rows = [header, identity, *FULL]
+            self.assertEqual(3 if version >= 37 else 0, exported(rows)[0])
+        self.assertEqual(1, exported([START, IDENTITY.replace("rust-shadow", "standard"), BASE])[0])
+        for bad in (BASE + " PRIVATE", BASE.replace("=0", "=-1"),
+                    BASE.replace("touch=0", "video=0"), BASE.replace("=0", "=9223372036854775808"),
+                    BASE.replace(" link=0", "")):
+            code, text, _ = exported([START, IDENTITY, bad, *FULL])
+            self.assertEqual(1, code)
+            self.assertNotIn("PRIVATE", text)
+
+    def test_rotation_preserves_page_baseline_and_high_water_mark(self):
+        base = BASE.replace("link=0", "link=2")
+        first = ["--- previous.log ---", START, IDENTITY, base, *FULL]
+        header = ["--- diplay.log ---", START, IDENTITY]
+        result = exported([*first, *header, "monoMs=101 " + base, *MEDIA])
+        self.assertEqual(0, result[0])
+        self.assertIn("max_checked=3 max_diff=0", result[1])
+        self.assertEqual(1, exported([*first, *header, BASE, *MEDIA])[0])
+        self.assertEqual(3, exported([*first, *header, *MEDIA])[0])
+        self.assertEqual(1, exported([*first, *header, base, MEDIA[-1].replace("=5", "=4")])[0])
+
+    def test_baselines_are_domain_specific_up_to_signed_long(self):
+        maximum = (1 << 63) - 1
+        base = f"DiPlay mediaBase navigation={maximum-1} video=1 touch=2 link=3"
+        data = [START, IDENTITY, base, R1, TIMELINE, *R2, R3,
+                MEDIA[0].replace("=5", f"={maximum}"), *MEDIA[1:]]
+        code, summary, _ = exported(data)
+        self.assertEqual(0, code)
+        for name, expected in (("navigation", 1), ("video", 4), ("touch", 3), ("link", 2)):
+            self.assertIn(f"{name:10} max_checked={expected} max_diff=0", summary)
+        data[2] = base.replace(str(maximum - 1), str(maximum))
+        self.assertEqual(3, exported(data)[0])
+        self.assertEqual(1, exported([*data, MEDIA[0].replace("=5", f"={maximum+1}")])[0])
+
+    def test_baseline_must_precede_observations_in_every_archive(self):
+        data = [START, IDENTITY, BASE, *FULL]
+        self.assertEqual(3, exported([START, IDENTITY, R1, *data[2:]])[0])
+        self.assertEqual(3, exported([START, IDENTITY, *data])[0])
+        self.assertEqual(3, exported([*data, START, IDENTITY])[0])
+        self.assertEqual(1, exported([START, IDENTITY, *FULL, MEDIA_DIFF])[0])
+
     def test_different_incomplete_processes_cannot_cover_each_other(self):
-        log = [START, IDENTITY, R1, TIMELINE, *R2, R3, NEXT, IDENTITY, *MEDIA]
+        log = [START, IDENTITY, BASE, R1, TIMELINE, *R2, R3, NEXT, IDENTITY, BASE, *MEDIA]
         code, text, _ = exported(log)
         self.assertEqual(3, code)
         self.assertIn("starts=2 overall=missing", text)
@@ -53,7 +121,7 @@ class RustLogTest(unittest.TestCase):
 
     def test_identical_host_ids_and_reset_counters_are_process_local(self):
         for next_header in (NEXT, START.replace("monoMs=100", "monoMs=101")):
-            data = [START, IDENTITY, *FULL, next_header, IDENTITY, *FULL]
+            data = [START, IDENTITY, BASE, *FULL, next_header, IDENTITY, BASE, *FULL]
             code, text, _ = exported(data)
             self.assertEqual(0, code)
             self.assertIn("starts=2 overall=matched", text)
@@ -66,8 +134,8 @@ class RustLogTest(unittest.TestCase):
             self.assertEqual(1, exported([*data, START, IDENTITY, *FULL])[0])
 
     def test_adjacent_archives_share_state_and_marker_may_be_timestamped(self):
-        data = ["report", "--- previous.log ---", START, IDENTITY, R1, TIMELINE, *R2,
-                "--- diplay.log ---", START, "01:00:00.123 monoMs=100 " + IDENTITY, R3, *MEDIA]
+        data = ["report", "--- previous.log ---", START, IDENTITY, BASE, R1, TIMELINE, *R2,
+                "--- diplay.log ---", START, "01:00:00.123 monoMs=100 " + IDENTITY, BASE, R3, *MEDIA]
         code, text, _ = exported(data)
         self.assertEqual(0, code)
         self.assertIn("starts=1 overall=matched", text)
@@ -92,7 +160,7 @@ class RustLogTest(unittest.TestCase):
         self.assertEqual(1, check([*FULL, TIMELINE.replace("Diff=0", "Diff=1")])[0])
 
     def test_multiple_starts_require_selection_before_opening_replay(self):
-        text = "\n".join([START, IDENTITY, *FULL, NEXT, IDENTITY, *FULL])
+        text = "\n".join([START, IDENTITY, BASE, *FULL, NEXT, IDENTITY, BASE, *FULL])
         with redirect_stderr(StringIO()), patch.object(Path, "open", side_effect=[StringIO(text)]) as opened:
             self.assertEqual(2, TOOL["main"](["input", "--replay", "output"]))
             self.assertEqual(1, opened.call_count)
@@ -148,7 +216,7 @@ class RustLogTest(unittest.TestCase):
         combined = MEDIA_DIFF.replace("8 1 -1", "9 1 -1")
         for version in range(34, 38):
             data = [START.replace("0.3.37", "0.3." + str(version)),
-                    IDENTITY.replace("157", str(120 + version)), combined]
+                    IDENTITY.replace("157", str(120 + version)), *([BASE] if version >= 37 else []), combined]
             code, _, replay = exported(data, save=True)
             self.assertEqual(1, code)
             self.assertEqual("media 9 1 -1 0 0 0 0\n" if version >= 36 else "", replay)
