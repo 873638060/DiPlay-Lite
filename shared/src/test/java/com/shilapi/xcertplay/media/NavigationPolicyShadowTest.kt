@@ -15,7 +15,16 @@ class NavigationPolicyShadowTest {
         assertEquals(0L, observer.differences - differences)
     }
 
-    @Test fun reversedPairRepairsAtTheDeadlineAndWraps() = observe(11) {
+    @Test fun inOrderPacketsCrossJniOnceEachIncludingWrapAndForwardGaps() = observe(65_539) {
+        var delivered = 0
+        val order = PromptOrder<Int> { delivered++ }
+        repeat(65_538) { order.offer(it and 65535, it, it.toLong()) }
+        order.offer(5, 5, 65_538L)
+        assertEquals(65_539, delivered)
+        assertEquals(3, order.missing)
+    }
+
+    @Test fun reversedPairRepairsAtTheDeadlineAndWraps() = observe(9) {
         val delivered = mutableListOf<Int>()
         val order = PromptOrder<Int> { delivered.add(it) }
         order.offer(65534, 65534, 0)
@@ -31,7 +40,7 @@ class NavigationPolicyShadowTest {
         assertEquals(0, order.missing)
     }
 
-    @Test fun latePairTimeoutAndExplicitEndReportGapsBeforeDelivery() = observe(15) {
+    @Test fun latePairTimeoutAndExplicitEndReportGapsBeforeDelivery() = observe(13) {
         val events = mutableListOf<Int>()
         val order = PromptOrder<Int>(onGap = { events.add(-it) }) { events.add(it) }
         order.offer(1, 1, 0)

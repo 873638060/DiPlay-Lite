@@ -13,16 +13,20 @@
 
 | domain | 编号与 Rust 源码 | 核对点 |
 |---|---|---|
-| navigation | [1–8](diplay-core/src/navigation.rs) | 16 位序号、乱序等待、缺口、掩蔽和收尾 |
+| navigation | [1–9](diplay-core/src/navigation.rs) | 16 位序号、乱序等待、缺口、掩蔽和收尾 |
 | video | [20–25](diplay-core/src/presentation.rs) | 队列容量、帧年龄、参考帧、突发恢复和接收等待 |
 | touch | [40–41](diplay-core/src/presentation.rs) | 同手势移动合并、触点顺序变化与旧回调 |
 | link | [60–62](diplay-core/src/media.rs) | iAP2 接收序号距离和确认窗口、RTSP 正文是否到齐 |
 
+0.3.36 起，编号 9 将导航即时交付的顺序和缺口判断合为一次调用。低 2 位为交付、暂存或重复的动作编号，交付时高位为原编号 4 的结果。修复与释放暂存包仍使用各自原有的规则。新旧版本的比较次数口径不同。
+
 打开详细日志后查看 `rustMedia=v1 domain=… checked=… diff=…`。累计计数按进程和类别区分，重复记录不能相加。不同类别的采样频率不同。计数在媒体活跃检查、会话结束或页面关闭时输出，不写逐帧日志。每类仅保留首个差异的数值命令，取 `replay=[media …]` 内的内容可单独回放。未出现某类样本时，应保留为未覆盖。无差异无法单独证明触控手感、导航连贯性或端到端性能提升。
+
+[二进制属性表读取器](diplay-core/src/protocol/bplist.rs)用于合成控制报文的离线验证，最多 1 MiB、4,096 个对象、8,192 个展开引用和 32 层嵌套，保留字典次序。该读取器没有接入真实网络、配对或认证。
 
 [Rust 协议模型](diplay-core/src/protocol/mod.rs)对合成数据验证 iAP2 同步、确认、乱序、重传及 RTSP 增量分帧。模型只保留链路元数据，RTSP 的限长与部分帧超时只用于离线模型。实际接入仅对照表中的三项数值。尚未迁移完整协议执行、认证、配对或媒体编解码。保留 Java 厂商接口，测试使用模拟 Binder 和 Parcel。
 
-[90 组媒体和协议输入](media-cases.txt)采用 `media kind flags a b c d expected`，非法输入或差异会让回放退出并报告行号。对照时注意区分合成回放、宿主机 JNI 测试和真实车机测试。
+[95 组媒体和协议输入](media-cases.txt)采用 `media kind flags a b c d expected`，非法输入或差异会让回放退出并报告行号。对照时注意区分合成回放、宿主机 JNI 测试和真实车机测试。
 
 ## 会话状态机
 

@@ -50,6 +50,8 @@ class MediaShadowTest {
     @Test fun incompatibleOrMissingBackendIsUnavailable() {
         val wrong = PolicyReducer { _, _, _, _, _, _ -> 2L }
         assertNull(MediaDiagnostics.load({}, wrong))
+        val legacy = PolicyReducer { kind, _, _, _, _, _ -> if (kind == 0) 1L else -1L }
+        assertNull(MediaDiagnostics.load({}, legacy))
         assertNull(MediaDiagnostics.load({ throw SecurityException() }, wrong))
         assertNull(MediaDiagnostics.load({ throw UnsatisfiedLinkError() }, wrong))
         assertNull(MediaDiagnostics.load({}) { _, _, _, _, _, _ -> throw UnsatisfiedLinkError() })

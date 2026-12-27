@@ -94,3 +94,10 @@ media 62 0 4 4 0 0 1
 media 62 0 3 4 0 0 0
 media 62 0 0 2147483647 0 0 0
 media 62 0 5 0 0 0 1
+
+# Combined immediate delivery or a non-delivery action.
+media 9 0 -1 0 0 0 4
+media 9 0 65535 65535 0 0 0
+media 9 0 65535 0 0 0 1
+media 9 0 7 6 0 0 2
+media 9 0 2 5 0 0 786456

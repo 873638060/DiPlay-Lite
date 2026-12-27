@@ -70,7 +70,10 @@ object MediaDiagnostics {
 
     internal fun load(loader: () -> Unit, candidate: PolicyReducer): PolicyReducer? = try {
         loader()
-        candidate.takeIf { it.decide(0, 0, 0, 0, 0, 0) == 1L }
+        candidate.takeIf {
+            // Older ABI 1 observers lack the combined navigation rule.
+            it.decide(0, 0, 0, 0, 0, 0) == 1L && it.decide(9, 0, -1, 0, 0, 0) == 4L
+        }
     } catch (_: LinkageError) {
         null
     } catch (_: SecurityException) {

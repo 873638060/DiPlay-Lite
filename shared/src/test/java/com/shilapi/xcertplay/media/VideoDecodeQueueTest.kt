@@ -5,6 +5,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoDecodeQueueTest {
+    @Test fun repeatedOverflowPreservesControlOrderAndOnlyOneResync() {
+        val queue = VideoDecodeQueue(maxFrames = 3, maxBytes = 12)
+        val control = mutableListOf<VideoJob>()
+        repeat(120) { index ->
+            val job = VideoJob.Config(VideoCodec.H264, byteArrayOf(index.toByte()))
+            control.add(job)
+            queue.offer(job)
+            queue.offer(VideoJob.Frame(ByteArray(4)))
+        }
+        queue.offer(VideoJob.Frame(ByteArray(13)))
+        control.forEach { assertSame(it, queue.poll(0)) }
+        assertSame(VideoJob.Resync, queue.poll(0))
+        assertNull(queue.poll(0))
+        val next = VideoJob.Frame(ByteArray(12))
+        queue.offer(next)
+        assertSame(next, queue.poll(0))
+        queue.offer(VideoJob.Resync)
+        queue.discardFrames()
+        assertNull(queue.poll(0))
+    }
+
     @Test fun lostReferenceChainWaitsForSuccessfullyQueuedKeyframe() {
         val chain = VideoReferenceChain()
         val predicted = byteArrayOf(0, 0, 0, 1, 0x41, 1)

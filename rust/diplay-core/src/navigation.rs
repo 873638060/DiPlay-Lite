@@ -8,6 +8,7 @@ const CONCEAL: i32 = 5;
 const DEADLINE: i32 = 6;
 const DRAIN: i32 = 7;
 const RECENT_LOSS: i32 = 8;
+const OFFER_AND_EMIT: i32 = 9;
 
 const DELIVER: i64 = 0;
 const HOLD: i64 = 1;
@@ -26,16 +27,24 @@ fn sequence(kind: i32, expected: i64, received: i64) -> i64 {
     } else {
         (received as u16).wrapping_sub(expected as u16)
     };
-    if kind == OFFER {
-        return match delta {
+    if kind != EMIT {
+        let action = match delta {
             1 => HOLD,
             0xffc0..=0xffff => DUPLICATE,
             _ => DELIVER,
         };
+        if kind == OFFER || action != DELIVER {
+            return action;
+        }
     }
     // Count only forward gaps. Upper bits hold the gap, low 16 the next expected sequence.
     let gap = if delta < 0x8000 { delta } else { 0 };
-    (i64::from(gap) << 16) | i64::from((received as u16).wrapping_add(1))
+    let delivery = (i64::from(gap) << 16) | i64::from((received as u16).wrapping_add(1));
+    if kind == OFFER_AND_EMIT {
+        delivery << 2
+    } else {
+        delivery
+    }
 }
 
 /// Signed ages come from one clock reading in the caller. All unused fields must be zero.
@@ -44,7 +53,7 @@ fn sequence(kind: i32, expected: i64, received: i64) -> i64 {
 /// RECENT_LOSS takes milliseconds and a prior-loss flag. Other times are nanoseconds.
 pub fn decide(kind: i32, flags: i32, a: i64, b: i64, c: i64, d: i64) -> i64 {
     match (kind, flags, a, b, c, d) {
-        (OFFER | EMIT, 0, -1..=65535, 0..=65535, 0, 0) => sequence(kind, a, b),
+        (OFFER | EMIT | OFFER_AND_EMIT, 0, -1..=65535, 0..=65535, 0, 0) => sequence(kind, a, b),
         (REPAIR, 0, 0..=65535, 0..=65535, _, 0..) => i64::from(a == b && c <= d),
         (FLUSH, 0 | 1, _, 0.., 0, 0) => i64::from(flags == 1 || a >= b),
         (CONCEAL, 0, _, 0..=MAX_FRAME_BYTES, 0, 0) if i32::try_from(a).is_ok() && b % 2 == 0 => {
@@ -79,6 +88,23 @@ mod tests {
         assert_eq!(decide(EMIT, 0, 0, 65471, 0, 0), 65472);
         assert_eq!(decide(EMIT, 0, 0, 32767, 0, 0), (32767 << 16) | 32768);
         assert_eq!(decide(EMIT, 0, 0, 32768, 0, 0), 32769);
+    }
+
+    #[test]
+    fn combined_navigation_preserves_all_sequence_distances() {
+        for expected in [-1, 0, 17, 65535] {
+            for seq in 0..=65535 {
+                let action = decide(OFFER, 0, expected, seq, 0, 0);
+                let packed = decide(OFFER_AND_EMIT, 0, expected, seq, 0, 0);
+                assert_eq!(packed & 3, action);
+                if action == DELIVER {
+                    assert_eq!(packed >> 2, decide(EMIT, 0, expected, seq, 0, 0));
+                } else {
+                    assert_eq!(packed, action);
+                }
+            }
+        }
+        assert_eq!(decide(OFFER_AND_EMIT, 0, 0, 65536, 0, 0), -1);
     }
 
     #[test]
@@ -121,7 +147,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields_out_of_range_inputs_and_unaligned_frame_sizes() {
-        assert_eq!(decide(9, 0, 0, 0, 0, 0), -1);
+        assert_eq!(decide(10, 0, 0, 0, 0, 0), -1);
         assert_eq!(decide(OFFER, 0, -2, 0, 0, 0), -1);
         assert_eq!(decide(EMIT, 0, 0, 65536, 0, 0), -1);
         assert_eq!(decide(REPAIR, 0, -1, 0, 0, 0), -1);

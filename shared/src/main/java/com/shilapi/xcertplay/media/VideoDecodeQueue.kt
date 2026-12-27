@@ -87,12 +87,13 @@ internal class VideoDecodeQueue(
                 c = pendingBytes, d = job.nalus.size.toLong(),
             )
             if (overflow) {
-                discardFrames()
+                discardFramesLocked()
                 jobs.addLast(VideoJob.Resync)
-                available.signal()
+                if (oversized) {
+                    available.signal()
+                    return
+                }
             }
-            // An oversized frame is an unusable reference chain, not retained in the queue.
-            if (oversized) return
             pendingFrames++
             pendingBytes += job.nalus.size
         }
@@ -100,11 +101,14 @@ internal class VideoDecodeQueue(
         available.signal()
     }
 
-    fun discardFrames() = lock.withLock {
-        val iterator = jobs.iterator()
-        while (iterator.hasNext()) {
-            val item = iterator.next()
-            if (item is VideoJob.Frame || item is VideoJob.Resync) iterator.remove()
+    fun discardFrames() = lock.withLock { discardFramesLocked() }
+
+    private fun discardFramesLocked() {
+        // Rotate through the original length once. Repeated interior ArrayDeque removals
+        // shift other elements. Keep the exact relative order of control jobs.
+        repeat(jobs.size) {
+            val item = jobs.removeFirst()
+            if (item !is VideoJob.Frame && item !== VideoJob.Resync) jobs.addLast(item)
         }
         pendingFrames = 0
         pendingBytes = 0L

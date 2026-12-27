@@ -9,6 +9,7 @@ private const val CONCEAL = 5
 private const val DEADLINE = 6
 private const val DRAIN = 7
 private const val RECENT_LOSS = 8
+private const val OFFER_AND_EMIT = 9
 
 private fun Boolean.asDecision() = if (this) 1L else 0L
 
@@ -72,7 +73,9 @@ internal class PromptOrder<T : Any>(
             in 0xffc0..0xffff -> DUPLICATE
             else -> DELIVER
         }
-        MediaShadow.navigation?.check(OFFER, action, a = expected.toLong(), b = seq.toLong())
+        if (action != DELIVER) {
+            MediaShadow.navigation?.check(OFFER, action, a = expected.toLong(), b = seq.toLong())
+        }
         when (action) {
             HOLD -> {
                 pending = item
@@ -80,7 +83,7 @@ internal class PromptOrder<T : Any>(
                 heldAt = now
             }
             DUPLICATE -> duplicates++
-            else -> emit(seq, item)
+            else -> emit(seq, item, direct = true)
         }
     }
 
@@ -95,7 +98,7 @@ internal class PromptOrder<T : Any>(
         emit(pendingSeq, item)
     }
 
-    private fun emit(seq: Int, item: T) {
+    private fun emit(seq: Int, item: T, direct: Boolean = false) {
         val prior = expected
         val delta = if (prior < 0) 0 else (seq - prior) and 0xffff
         val gap = if (delta in 1..0x7fff) delta else 0
@@ -104,8 +107,13 @@ internal class PromptOrder<T : Any>(
             onGap(gap)
         }
         expected = (seq + 1) and 0xffff
-        MediaShadow.navigation?.check(EMIT, (gap.toLong() shl 16) or expected.toLong(),
-            a = prior.toLong(), b = seq.toLong())
+        // For immediate delivery compare both decisions in one JNI call. A held packet's
+        // original offer happened earlier, so repair and flush still compare EMIT alone.
+        MediaShadow.navigation?.let { observer ->
+            val result = (gap.toLong() shl 16) or expected.toLong()
+            observer.check(if (direct) OFFER_AND_EMIT else EMIT,
+                if (direct) result shl 2 else result, a = prior.toLong(), b = seq.toLong())
+        }
         deliver(item)
     }
 
